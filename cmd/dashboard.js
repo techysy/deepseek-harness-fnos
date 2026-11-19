@@ -109,6 +109,58 @@ const PROFILE = () => path.join(DSH_HOME, "profiles", "web");
 const PKG_JSON = () => path.join(PROFILE(), "package.json");
 const ARCH = process.arch === "arm64" ? "arm" : "x86";
 const NODE_BIN = process.env.NODE_BIN || path.join("/var/apps/nodejs_v24/target/bin", "node");
+// corepack shims (pnpm) 注入 PATH — 与 cmd/main start() 同源逻辑. 面板经
+// restart-dashboard / hot-apply 拉起时不经过 start 的注入段, 裸 PATH 里没有
+// pnpm → 插件安装/删除 spawn ENOENT (2026-11-19 真机实测). 谁拉起都能自愈.
+(() => {
+  const binDir = path.dirname(NODE_BIN);
+  for (const p of [binDir,
+                   path.join(path.dirname(binDir), "lib", "node_modules", "corepack", "shims"),
+                   path.join(binDir, "lib", "node_modules", "corepack", "shims")]) {
+    if (p && fs.existsSync(p) && !(process.env.PATH || "").split(path.delimiter).includes(p))
+      process.env.PATH = p + path.delimiter + (process.env.PATH || "");
+  }
+  for (const cand of [path.join(path.dirname(binDir), "lib", "node_modules", "corepack", "shims"),
+                      path.join(binDir, "lib", "node_modules", "corepack", "shims")]) {
+    if (!fs.existsSync(cand)) continue;
+    if (DSH_HOME && !process.env.COREPACK_HOME) {
+      process.env.COREPACK_HOME = path.join(DSH_HOME, ".corepack");
+      process.env.COREPACK_DEFAULT_TO_LATEST = "0";
+    }
+    process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT = "0"; // 面板非 TTY: 首次拉新 pnpm 版本不能卡在确认
+    break;
+  }
+})();
+
+// pnpm 调用方式: profile 由哪个大版本创建, 就必须用哪个大版本装/删 ——
+// node_modules/.modules.yaml 的 packageManager 记录 (如 pnpm@11.24.0) 对应 store v11,
+// corepack 默认拉的新版 (12.x → store v10/v3) 会报 store 不匹配直接失败 (2026-11-19 实测).
+// 有记录版本时经 corepack 钉版本调用, 否则回退裸 pnpm (PATH 里已注入 shim).
+function pnpmInvoke(subArgs) {
+  let ver = "";
+  try {
+    const m = fs.readFileSync(path.join(PROFILE(), "node_modules", ".modules.yaml"), "utf8").match(/pnpm@[\d.]+/);
+    if (m) ver = m[0];
+  } catch {}
+  const corepack = path.join(path.dirname(NODE_BIN), "corepack");
+  // 显式用 NODE_BIN 跑 corepack 脚本: 其 shebang 是 #!/usr/bin/env node, 面板经
+  // restart-dashboard 拉起时 PATH 可能没有 node 目录, 直接执行会 ENOENT
+  if (ver && fs.existsSync(corepack)) return { cmd: NODE_BIN, args: [corepack, ver, ...subArgs] };
+  return { cmd: "pnpm", args: subArgs };
+}
+// pnpm 调用环境: HOME 必须与 dsh 主进程一致 (=DSH_HOME, cmd/main 的 HOME_DIR) ——
+// pnpm 按 HOME 推导 store 路径 (~/.local/share/pnpm/store/vN), 面板裸 HOME=/home/dsh
+// 会算出另一处 store, 触发误导性的 "installed with a different major version" 报错
+// (2026-11-19 实测). 其余 corepack/npm 变量与 cmd/main start() 注入同源.
+function pnpmEnv() {
+  const env = { ...process.env };
+  if (DSH_HOME) {
+    env.HOME = DSH_HOME;
+    env.COREPACK_HOME = env.COREPACK_HOME || path.join(DSH_HOME, ".corepack");
+    env.npm_config_prefix = env.npm_config_prefix || path.join(DSH_HOME, ".npm-global");
+  }
+  return env;
+}
 
 // ---- 信任围栏: 与 dsh/cmd/main 同一信任面 ----
 function localIps() {
@@ -1057,6 +1109,8 @@ svg{width:15px;height:15px;flex-shrink:0;vertical-align:middle}
 .ic{display:inline-flex;align-items:center}
 .ic svg,.btn svg{width:14px;height:14px}
 .busy svg{animation:spin 1s linear infinite}
+/* 刷新类按钮点击反馈: 图标转一圈 (无网络往返耗时的按钮原本零反馈, 像没点上) */
+svg.clickspin{animation:spin .55s cubic-bezier(.4,0,.2,1)}
 .title{font-size:17px;font-weight:750;letter-spacing:-.5px;line-height:1.15}
 .ver{color:var(--text-3);font-size:11px;line-height:1.3;font-variant-numeric:tabular-nums}
 .head-right{display:flex;align-items:center;gap:10px;color:var(--text-3);font-size:12px}
@@ -1121,6 +1175,15 @@ html[data-theme="dark"] .pill.ok{color:var(--ok);border-color:rgba(46,229,157,.4
 .pill.off{color:var(--text-3)}
 .pill.warnp{color:var(--warn);border-color:var(--warn-soft)}
 .pill.errp{color:var(--err);border-color:var(--err-soft)}
+/* 现代化滑动开关 (隐藏原生 checkbox, 纯 CSS track+knob; 主题变量自适应) */
+.switch{position:relative;display:inline-flex;align-items:center;cursor:pointer;user-select:none}
+.switch input{position:absolute;opacity:0;width:0;height:0}
+.switch .trk{position:relative;width:38px;height:22px;border-radius:999px;background:var(--border-strong);transition:background .2s;flex-shrink:0}
+.switch .trk::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:transform .2s}
+.switch input:checked+.trk{background:var(--accent)}
+.switch input:checked+.trk::after{transform:translateX(16px)}
+.switch input:focus-visible+.trk{outline:2px solid var(--accent);outline-offset:2px}
+.switch .slabel{margin-left:8px;font-size:12px;color:var(--text-2)}
 .ops{display:flex;align-items:center;gap:6px;flex-shrink:0}
 /* 插件卡操作区内各元素高度统一为 22px, 避免 pill/badge/btn 基线错位 (issue #13) */
 .ops .btn{height:22px;padding:0 9px;font-size:11px}
@@ -1248,7 +1311,7 @@ a{color:inherit;text-decoration:none}
           <input id="customGrep" data-ip="customGrepPh" style="width:130px;padding:3px 7px;font-size:11.5px">
         </div>
         <div class="actions">
-          <label style="display:inline-flex;align-items:center;gap:5px;color:var(--text-2);font-size:12px"><input type="checkbox" id="auto" onchange="autoLogs()" style="padding:0"><span data-i="autoRefresh"></span></label>
+          <label class="switch"><input type="checkbox" id="auto" onchange="autoLogs()"><span class="trk"></span><span class="slabel" data-i="autoRefresh"></span></label>
           <button class="btn" onclick="scrollLogsBottom()" title="Scroll to bottom"><span class="ic" data-ic="download"></span></button>
           <button class="btn" onclick="loadLogs()"><span class="ic" data-ic="refresh"></span><span data-i="refresh"></span></button>
         </div>
@@ -1306,8 +1369,8 @@ function renderAutoUpd(a){
   }
   let last="";
   if(a.lastRun){const d=new Date(a.lastRun);last=pad2(d.getMonth()+1)+"-"+pad2(d.getDate())+" "+pad2(d.getHours())+":"+pad2(d.getMinutes())+(a.lastResult?(" · "+esc(a.lastResult)):"");}
-  return '<div class="row" style="margin-top:10px;align-items:center;gap:8px">'+svg(ICONS.clock)+
-    '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-2)"><input type="checkbox" id="autoUpdEn"'+(en?" checked":"")+' onchange="saveAutoUpd()" style="padding:0"><span>'+t("autoUpdEnable")+"</span></label>"+
+  return '<div class="row" style="margin-top:10px;align-items:center;gap:10px">'+svg(ICONS.clock)+
+    '<label class="switch"><input type="checkbox" id="autoUpdEn"'+(en?" checked":"")+' onchange="saveAutoUpd()"><span class="trk"></span><span class="slabel">'+t("autoUpdEnable")+"</span></label>"+
     '<input type="time" id="autoUpdTime" value="'+hh+":"+mm+'" onchange="saveAutoUpd()" style="padding:3px 7px;font-size:12px">'+
     (en&&next?('<span class="dim num">'+t("autoUpdNext")+" "+next+"</span>"):"")+
     (last?('<span class="dim num">'+t("autoUpdLast")+" "+last+"</span>"):"")+
@@ -1511,6 +1574,17 @@ function applyIcons(){
   document.querySelectorAll("[data-ic]").forEach(e=>{e.innerHTML=svg(ICONS[e.dataset.ic]||"")});
   $("themeBtn").innerHTML=svg(ICONS[THEME==="dark"?"moon":"sun"]);
 }
+// 刷新类按钮点击反馈: 图标转一圈. 委托监听覆盖模板与 JS 动态生成的全部按钮
+// (以 ICONS.refresh 内容精确识别, 目录刷新/重新检测等无耗时反馈的按钮不再像没点上;
+// 重启/下载等自管 busy 的按钮重建 innerHTML 后由 .busy 持续旋转接管, 互不冲突)
+document.addEventListener("click",e=>{
+  const btn=e.target.closest("button");if(!btn)return;
+  const ic=btn.querySelector("svg");
+  if(ic&&ic.innerHTML===ICONS.refresh){
+    ic.classList.remove("clickspin");void ic.offsetWidth;ic.classList.add("clickspin");
+    ic.addEventListener("animationend",()=>ic.classList.remove("clickspin"),{once:true});
+  }
+});
 function renderProgress(s){
   const area=$("dlArea");if(!area)return;
   const pct=s.total?Math.min(100,Math.round(s.received/s.total*100)):0;
@@ -2003,7 +2077,8 @@ const server = http.createServer(async (req, res) => {
       if (!/^[@a-zA-Z0-9._\/-]+$/.test(name || "")) return send(400, JSON.stringify({ ok: false, err: "bad name" }));
       let pnpm = false;
       try {
-        execSync(`pnpm remove ${JSON.stringify(name)}`, { cwd: PROFILE(), stdio: "ignore", timeout: 120000, env: process.env });
+        const inv = pnpmInvoke(["remove", name]);
+        execFileSync(inv.cmd, inv.args, { cwd: PROFILE(), stdio: "ignore", timeout: 120000, env: pnpmEnv() });
         pnpm = true;
       } catch {}
       savePlugins((bundles) => bundles.filter(b => b !== name));
@@ -2026,9 +2101,10 @@ const server = http.createServer(async (req, res) => {
       if (name.startsWith("@deepseek-ai/") && dshVer && !name.replace(/^@/, "").includes("@")) spec = `${name}@${dshVer}`;
       // 默认源失败回退 npmmirror (NAS 无代理时 npmjs 常超时)
       let installed = false, errTail = "";
-      for (const args of [["add", spec], ["add", spec, "--registry=https://registry.npmmirror.com"]]) {
+      const inv = pnpmInvoke(["add", spec]);
+      for (const extra of [[], ["--registry=https://registry.npmmirror.com"]]) {
         try {
-          execFileSync("pnpm", args, { cwd: PROFILE(), stdio: ["ignore", "pipe", "pipe"], timeout: 300000, env: process.env });
+          execFileSync(inv.cmd, [...inv.args, ...extra], { cwd: PROFILE(), stdio: ["ignore", "pipe", "pipe"], timeout: 300000, env: pnpmEnv() });
           installed = true;
           break;
         } catch (e) { errTail = ((e.stdout || "") + (e.stderr || "")).trim().slice(-300); }

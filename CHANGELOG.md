@@ -8,6 +8,15 @@
 - **定时强制更新（每日计划任务）**：设置页新增开关 + 每日时间（默认 03:30）+ 下次/上次执行状态。面板为常驻进程，调度用进程内每分钟 tick（不依赖系统 cron）；到点检查最新 Release，**仅当版本号严格大于已装版本**才下载并走 `hot-apply` 强制覆盖热安装（标准 `install-fpk` 对 rc 号会被 fnOS 静默跳过，无人值守不可用）。`lastRun` 持久化在 `DATA_DIR/auto-update.conf`，面板重启/停机跨过时点会补跑一次且当日不重复；手动下载在途时自动避让。前置条件：hot-apply sudo 授权已配置
 - **插件页工具栏新增「刷新」按钮**（与日志页对齐，无需靠安装/启停间接刷新）
 
+### 面板修复
+
+- **插件「安装」真机验证暴露 3 层既有缺陷并修复**（2026-11-19 NAS 实测，安装链路原状：必失败）：
+  1. 面板经 `restart-dashboard`/hot-apply 拉起时不经过 `main start()` 的 PATH 注入段 → `pnpm` ENOENT。dashboard.js 启动时自行注入 node bin + corepack shims（谁拉起都自愈）
+  2. corepack 默认拉最新 pnpm（12.x），而 profile 由 pnpm@11 创建（store v11）→ store 大版本不匹配。改为读 `node_modules/.modules.yaml` 的 `packageManager` 记录，经 `corepack pnpm@<ver>` 钉版本调用（显式用 NODE_BIN 执行，规避 shebang 找不到 node）
+  3. pnpm 按 HOME 推导 store 路径，面板裸 `HOME=/home/dsh` 与 dsh 主进程 `HOME=DSH_HOME` 不一致 → 误导性 "different major version" 报错。`pnpmEnv()` 对齐 HOME/COREPACK_HOME/npm_config_prefix
+- **开关 UI 现代化**：定时强制更新 + 日志自动刷新两处原生 checkbox 换纯 CSS 滑动开关（`.switch`，主题自适应，保留原 onchange 逻辑与键盘可达性）
+- **刷新类按钮点击反馈**：图标转一圈（事件委托按 `ICONS.refresh` 精确匹配，模板与动态渲染按钮全覆盖；自管 busy 的按钮由持续旋转无缝接管）
+
 ### 面板细节
 
 - `verCmp` 版本比较遵循 SemVer：同核心号下正式版 `0.2.2` > 预发布 `0.2.2-rc.5`，构建段 `rc.5.1` > `rc.5`（防本地构建被 Release 同号包无人值守降级）
