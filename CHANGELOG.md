@@ -10,6 +10,8 @@
 
 ### 面板修复
 
+- **共享工作区老装机插件安装报 `ERR_PNPM_UNEXPECTED_STORE`（#22）**：面板 `HOME` 对齐共享工作区后，pnpm 默认推导的新 store 与旧 `node_modules` 链接的 `@appdata/.pnpm-store` 不一致。现从 `node_modules/.modules.yaml` 读取 `storeDir` 显式传给 pnpm，老文件未记录时回退数据区旧 store；错误提示同步给出 store 漂移与重建指引
+- **统一网关 `/app/dsh` 入口插件绝对路径请求丢失前缀（#19）**：`cmd/proxy.py` 重写 HTML 时注入 fetch/XHR 垫片，把 `/plugins/...` 补为 `/app/dsh/plugins/...`；直连 `:28000` 与其他绝对资源路径不受影响
 - **插件「安装」真机验证暴露 3 层既有缺陷并修复**（2026-11-19 NAS 实测，安装链路原状：必失败）：
   1. 面板经 `restart-dashboard`/hot-apply 拉起时不经过 `main start()` 的 PATH 注入段 → `pnpm` ENOENT。dashboard.js 启动时自行注入 node bin + corepack shims（谁拉起都自愈）
   2. corepack 默认拉最新 pnpm（12.x），而 profile 由 pnpm@11 创建（store v11）→ store 大版本不匹配。改为读 `node_modules/.modules.yaml` 的 `packageManager` 记录，经 `corepack pnpm@<ver>` 钉版本调用（显式用 NODE_BIN 执行，规避 shebang 找不到 node）

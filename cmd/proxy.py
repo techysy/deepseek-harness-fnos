@@ -142,6 +142,18 @@ def _rewrite_html(data: bytes) -> bytes:
             "<head>",
             f"<head><base href=\"{GATEWAY_PREFIX}/\">", 1
         )
+    # 部分插件前端用绝对路径 fetch('/plugins/...') 发请求; 在 /app/dsh 子路径入口下
+    # 浏览器会解析到 fnOS 站点根, 被 nginx 回成 HTML SPA (issue #19). 把这类请求
+    # 补上网关前缀, 经本代理剥前缀后仍命中后端插件路由; 直连 :28000 不受影响.
+    shim = (
+        '<script>(function(){var P=' + repr(GATEWAY_PREFIX) + ';'
+        'function f(u){if(typeof u!=="string"||u.charAt(0)!=="/"||u.charAt(1)==="/"||u.indexOf(P+"/")===0)return u;'
+        'return u.indexOf("/plugins/")===0?P+u:u;}'
+        'var of=window.fetch;window.fetch=function(i,o){return of.call(this,typeof i==="string"?f(i):i,o);};'
+        'var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=f(u);return xo.apply(this,arguments);};'
+        '})();</script>'
+    )
+    text = text.replace("</head>", shim + "</head>", 1)
     return text.encode("utf-8")
 
 

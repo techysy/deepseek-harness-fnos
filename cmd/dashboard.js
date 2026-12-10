@@ -152,12 +152,35 @@ function pnpmInvoke(subArgs) {
 // pnpm 按 HOME 推导 store 路径 (~/.local/share/pnpm/store/vN), 面板裸 HOME=/home/dsh
 // 会算出另一处 store, 触发误导性的 "installed with a different major version" 报错
 // (2026-11-19 实测). 其余 corepack/npm 变量与 cmd/main start() 注入同源.
+// pnpm store 必须与 node_modules/.modules.yaml 记录的一致 (issue #22): 老装机
+// 的 store 在 @appdata/.pnpm-store, 共享工作区后 HOME 改到 @appshare, pnpm 默认
+// 推导出的新 store 与链接记录不符 → ERR_PNPM_UNEXPECTED_STORE. 从 modules.yaml
+// 的 storeDir 字段读回安装时记录, 显式传给 pnpm; 老文件没写时回退推断旧 store
+// (DATA_DIR 是 @appdata 数据区; node_modules 的 links 指向它).
+function pnpmStoreDir() {
+  if (process.env.NPM_CONFIG_STORE_DIR) return process.env.NPM_CONFIG_STORE_DIR;
+  try {
+    const m = fs.readFileSync(path.join(PROFILE(), "node_modules", ".modules.yaml"), "utf8")
+      .match(/^storeDir:\s*(.+)$/m);
+    if (m && m[1].trim()) return m[1].trim();
+  } catch {}
+  if (DATA_DIR) {
+    const legacy = path.join(DATA_DIR, ".pnpm-store");
+    if (fs.existsSync(legacy)) return legacy;
+  }
+  return "";
+}
 function pnpmEnv() {
   const env = { ...process.env };
   if (DSH_HOME) {
     env.HOME = DSH_HOME;
     env.COREPACK_HOME = env.COREPACK_HOME || path.join(DSH_HOME, ".corepack");
     env.npm_config_prefix = env.npm_config_prefix || path.join(DSH_HOME, ".npm-global");
+  }
+  const store = pnpmStoreDir();
+  if (store) {
+    env.NPM_CONFIG_STORE_DIR = store;
+    env.npm_config_store_dir = store;
   }
   return env;
 }
@@ -1067,6 +1090,7 @@ function writeProxyConf(value) {
 function pnpmHint(errTail) {
   const t = (errTail || "").toLowerCase();
   if (/spawn.*enoent|command not found|not recognized/.test(t)) return "pnpm 不可用: 请确认依赖应用 nodejs_v24 已安装, 并重启一次 dsh (corepack shim 随启动注入)";
+  if (/unexpected.?store|different major version|store location/.test(t)) return "pnpm store 路径与旧 node_modules 不一致: 面板已按 .modules.yaml 记录自动对齐, 若刚升级请点「重启面板」后再装; 仍失败可在数据区执行一次 pnpm install 重建链接";
   if (/enotfound|etimedout|econnrefused|econnreset|socket hang up|network|certificate/.test(t)) return "网络不通或超时: 可在「总览 → 出站代理」配置代理后重试 (面板已自动回退 npmmirror 源)";
   if (/no match|404|not found/.test(t)) return "包或版本不存在: 检查名称/版本号; @deepseek-ai/* 插件会自动钉到已装 dsh 版本, 该版本的插件包可能尚未发布";
   return "";
