@@ -1,8 +1,8 @@
 appname               = dsh
-version               = 0.2.2-rc.5
+version               = 0.2.2-rc.5.1
 display_name          = DeepSeek Harness
 desc                  = DeepSeek Harness 自托管版 — 基于 @deepseek-ai/dsh v0.2.2-rc.5，离线打包，局域网直连 NAS_IP:28000，管理面板 :28001
-changelog             = v0.2.2-rc.5: 升级上游 0.2.2-rc.5（DeepSeek 模型改用服务端搜索、不按次收费；模型请求异常响应优化；LiveShare 桌面端分享修复）
+changelog             = v0.2.2-rc.5.1: 上游 0.2.2-rc.5 不变；修复共享工作区 pnpm store 漂移(#22)、/app/dsh 插件路径(#19)，新增面板设置页与定时强制更新
 platform              = x86
 source                = thirdparty
 maintainer            = deepseek-ai
