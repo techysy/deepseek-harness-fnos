@@ -75,6 +75,24 @@ if id "${APP_NAME}" >/dev/null 2>&1; then
     esac
 fi
 
+# 第三方插件系统 HOME 适配 (issue #23: 确保 /home/dsh 与 .agents-anywhere 属主及数据区软链)
+if id "${APP_NAME}" >/dev/null 2>&1; then
+    SYS_HOME="/home/${APP_NAME}"
+    AA_DATA="${DATA_DIR}/.agents-anywhere"
+    mkdir -p "${SYS_HOME}" "${AA_DATA}" 2>/dev/null || true
+    chown "${APP_NAME}:${APP_NAME}" "${SYS_HOME}" 2>/dev/null || true
+    chown -R "${APP_NAME}:${APP_NAME}" "${AA_DATA}" 2>/dev/null || true
+    chmod 700 "${AA_DATA}" 2>/dev/null || true
+    if [ ! -e "${SYS_HOME}/.agents-anywhere" ] && [ ! -L "${SYS_HOME}/.agents-anywhere" ]; then
+        ln -s "${AA_DATA}" "${SYS_HOME}/.agents-anywhere" 2>/dev/null || true
+        chown -h "${APP_NAME}:${APP_NAME}" "${SYS_HOME}/.agents-anywhere" 2>/dev/null || true
+    elif [ -d "${SYS_HOME}/.agents-anywhere" ] && [ ! -L "${SYS_HOME}/.agents-anywhere" ]; then
+        chown -R "${APP_NAME}:${APP_NAME}" "${SYS_HOME}/.agents-anywhere" 2>/dev/null || true
+        chmod 700 "${SYS_HOME}/.agents-anywhere" 2>/dev/null || true
+    fi
+    echo "[$(date '+%F %T')] system home & .agents-anywhere permissions ensured at ${SYS_HOME}" >> "${LOG}"
+fi
+
 # 应用 settings 前端 patch (memory->host), 与 install_callback 一致, 幂等
 PATCH_SCRIPT="$(dirname "$0")/patch_settings_memory.py"
 if [ -f "${PATCH_SCRIPT}" ]; then

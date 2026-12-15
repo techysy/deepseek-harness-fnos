@@ -155,6 +155,26 @@ if id "${APP_NAME}" >/dev/null 2>&1; then
     esac
 fi
 
+# ── 第三方插件系统 HOME 适配 (issue #23: Agents Anywhere 等读 /etc/passwd homedir) ──
+# fnOS 服务账号默认无 /home/<app> 目录 (且 /home 仅 root 可写), 导致依赖 userInfo().homedir
+# 的插件在 /home/dsh/.agents-anywhere 写入时 EACCES; 数据目录落 @appdata 以免占用系统盘.
+if id "${APP_NAME}" >/dev/null 2>&1; then
+    SYS_HOME="/home/${APP_NAME}"
+    AA_DATA="${DATA_DIR}/.agents-anywhere"
+    mkdir -p "${SYS_HOME}" "${AA_DATA}" 2>/dev/null || true
+    chown "${APP_NAME}:${APP_NAME}" "${SYS_HOME}" 2>/dev/null || true
+    chown -R "${APP_NAME}:${APP_NAME}" "${AA_DATA}" 2>/dev/null || true
+    chmod 700 "${AA_DATA}" 2>/dev/null || true
+    if [ ! -e "${SYS_HOME}/.agents-anywhere" ] && [ ! -L "${SYS_HOME}/.agents-anywhere" ]; then
+        ln -s "${AA_DATA}" "${SYS_HOME}/.agents-anywhere" 2>/dev/null || true
+        chown -h "${APP_NAME}:${APP_NAME}" "${SYS_HOME}/.agents-anywhere" 2>/dev/null || true
+    elif [ -d "${SYS_HOME}/.agents-anywhere" ] && [ ! -L "${SYS_HOME}/.agents-anywhere" ]; then
+        chown -R "${APP_NAME}:${APP_NAME}" "${SYS_HOME}/.agents-anywhere" 2>/dev/null || true
+        chmod 700 "${SYS_HOME}/.agents-anywhere" 2>/dev/null || true
+    fi
+    echo "[$(date '+%F %T')] system home & .agents-anywhere permissions ensured at ${SYS_HOME}" >> "${LOG}"
+fi
+
 # ── 检测 g++/编译工具链 (node-pty 等 native 模块如需重建时依赖) ──
 # dsh 含原生模块 (node-pty 等), 若离线包在低 glibc 环境构建且 NAS 需要重建, 缺 g++ 会静默失败.
 # 这里主动检测并在缺失时给出清晰提示, 避免"安装成功但 dsh 起不来"的困惑.

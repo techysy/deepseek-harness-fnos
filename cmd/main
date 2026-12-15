@@ -669,7 +669,29 @@ else if (s.includes(old)) {
     # requestRejection → 403, 空响应体 400 来自 webserver 对 handler 异常的
     # 兜底 catch). 无可放宽的门, 补丁已移除; #3 需拿到可复现的插件路由现场
     # (哪个插件、哪个 URL、回环 vs 非回环的状态码) 再定位.
-    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "${DSH_BIN}" ${DSH_ARGS:-} web --port "${DSH_PORT}" ${TRUSTED_HOST_ARGS} \
+    # 对齐 pnpm store (issue #22): 老装机迁移到 @appshare 后, dshmarket 自身调用 pnpm 也需沿用原 storeDir
+    local MOD_YAML="${HOME_DIR}/profiles/web/node_modules/.modules.yaml"
+    local STORE_RAW=""
+    if [ -f "${MOD_YAML}" ]; then
+        STORE_RAW="$(sed -n 's/^storeDir:[[:space:]]*//p' "${MOD_YAML}" | head -1 | sed "s/^['\"]//;s/['\"]$//" | tr -d '\r')"
+    fi
+    if [ -z "${STORE_RAW}" ] && [ "${HOME_DIR}" != "${DSH_HOME}" ] && [ -d "${DATA_DIR}/.pnpm-store" ]; then
+        STORE_RAW="${DATA_DIR}/.pnpm-store"
+    fi
+    if [ -n "${STORE_RAW}" ]; then
+        local STORE_BASE="${STORE_RAW}"
+        STORE_BASE="$(printf '%s' "${STORE_RAW}" | sed -E 's#/v[0-9]+$##')"
+        export NPM_CONFIG_STORE_DIR="${STORE_RAW}"
+        export npm_config_store_dir="${STORE_RAW}"
+        export pnpm_config_store_dir="${STORE_BASE}"
+        log "pnpm store pinned -> ${STORE_RAW} (base=${STORE_BASE})"
+    fi
+    local -a HOST_PATCH_ARGS=()
+    if [ -f "${CMD_DIR}/fnos-host-shell.patch.yml" ]; then
+        HOST_PATCH_ARGS=(--patch "${CMD_DIR}/fnos-host-shell.patch.yml")
+    fi
+    DSH_FNOS_DATA_DIR="${DATA_DIR}" FNOS_CONTROL_SOCK="${DATA_DIR}/host-shell.sock" \
+    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "${DSH_BIN}" ${DSH_ARGS:-} web "${HOST_PATCH_ARGS[@]}" --port "${DSH_PORT}" ${TRUSTED_HOST_ARGS} \
         >> "${DSH_LOG}" 2>&1 &
     echo $! > "${DSH_PID}"
     log "dsh web started (pid $(cat "${DSH_PID}")) :0.0.0.0:${DSH_PORT} (patch: host 0.0.0.0) trusted-host:${TRUSTED_HOST_VALUES}"
@@ -711,6 +733,10 @@ start_dashboard() {
     [ -f "${CMD_DIR}/dashboard.js" ] || { log "dashboard: dashboard.js not found, skip"; return 0; }
     if [ -f "${DASH_PID}" ] && kill -0 "$(cat "${DASH_PID}")" 2>/dev/null; then
         return 0
+    fi
+    if [ "$(id -u)" -eq 0 ] && id "${APP_NAME}" >/dev/null 2>&1 && [ "$(id -u "${APP_NAME}" 2>/dev/null || echo 0)" -ne 0 ]; then
+        su -s /bin/bash "${APP_NAME}" -c "${CMD_DIR}/main start-dashboard"
+        return $?
     fi
     _spawn_dashboard
 }
@@ -915,6 +941,22 @@ hot_apply() {
         cp -f "${tmp_dir}/manifest" "${APP_DIR}/manifest.newtmp" 2>/dev/null \
             && mv -f "${APP_DIR}/manifest.newtmp" "${APP_DIR}/manifest" 2>/dev/null \
             || { rm -f "${APP_DIR}/manifest.newtmp"; log "hot-apply: WARN 替换 manifest 失败"; }
+    fi
+
+    # 第三方插件系统 HOME 适配 (issue #23): 确保 /home/<app> 与 .agents-anywhere 属主及数据区软链
+    if id "${APP_NAME}" >/dev/null 2>&1; then
+        local sys_home="/home/${APP_NAME}" aa_data="${DATA_DIR}/.agents-anywhere"
+        mkdir -p "${sys_home}" "${aa_data}" 2>/dev/null || true
+        chown "${APP_NAME}:${APP_NAME}" "${sys_home}" 2>/dev/null || true
+        chown -R "${APP_NAME}:${APP_NAME}" "${aa_data}" 2>/dev/null || true
+        chmod 700 "${aa_data}" 2>/dev/null || true
+        if [ ! -e "${sys_home}/.agents-anywhere" ] && [ ! -L "${sys_home}/.agents-anywhere" ]; then
+            ln -s "${aa_data}" "${sys_home}/.agents-anywhere" 2>/dev/null || true
+            chown -h "${APP_NAME}:${APP_NAME}" "${sys_home}/.agents-anywhere" 2>/dev/null || true
+        elif [ -d "${sys_home}/.agents-anywhere" ] && [ ! -L "${sys_home}/.agents-anywhere" ]; then
+            chown -R "${APP_NAME}:${APP_NAME}" "${sys_home}/.agents-anywhere" 2>/dev/null || true
+            chmod 700 "${sys_home}/.agents-anywhere" 2>/dev/null || true
+        fi
     fi
 
     rm -rf "${tmp_dir}"

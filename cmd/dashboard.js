@@ -139,8 +139,10 @@ const NODE_BIN = process.env.NODE_BIN || path.join("/var/apps/nodejs_v24/target/
 function pnpmInvoke(subArgs) {
   let ver = "";
   try {
-    const m = fs.readFileSync(path.join(PROFILE(), "node_modules", ".modules.yaml"), "utf8").match(/pnpm@[\d.]+/);
+    const yaml = fs.readFileSync(path.join(PROFILE(), "node_modules", ".modules.yaml"), "utf8");
+    const m = yaml.match(/pnpm@[\d.]+/);
     if (m) ver = m[0];
+    else if (/^storeDir:.*\/v10['"]?\s*$/m.test(yaml)) ver = "pnpm@10";
   } catch {}
   const corepack = path.join(path.dirname(NODE_BIN), "corepack");
   // 显式用 NODE_BIN 跑 corepack 脚本: 其 shebang 是 #!/usr/bin/env node, 面板经
@@ -162,7 +164,7 @@ function pnpmStoreDir() {
   try {
     const m = fs.readFileSync(path.join(PROFILE(), "node_modules", ".modules.yaml"), "utf8")
       .match(/^storeDir:\s*(.+)$/m);
-    if (m && m[1].trim()) return m[1].trim();
+    if (m && m[1].trim()) return m[1].trim().replace(/^['"]|['"]$/g, "");
   } catch {}
   if (DATA_DIR) {
     const legacy = path.join(DATA_DIR, ".pnpm-store");
@@ -179,8 +181,10 @@ function pnpmEnv() {
   }
   const store = pnpmStoreDir();
   if (store) {
+    // pnpm@10 读 npm_config_store_dir, pnpm@11/12 读 pnpm_config_store_dir 且会自动拼接 /vN
     env.NPM_CONFIG_STORE_DIR = store;
     env.npm_config_store_dir = store;
+    env.pnpm_config_store_dir = store.replace(/[\\/]v\d+$/, "");
   }
   return env;
 }
@@ -600,16 +604,54 @@ function childEnv() {
   }
   return env;
 }
-// 重启 dsh (issue #14 用户反馈): 优先走应用中心官方生命周期 stop+start —— fnOS 依据
+// 重启 dsh (issue #14 用户反馈 / issue #21 插件市场宿主联动): 优先走应用中心官方生命周期 stop+start —— fnOS 依据
 // 自身记录渲染「启用/停用」按钮, 内部 restart 会让按钮状态与实际进程脱节 (重启后
-// 按钮仍停在"启用", 判活被误导). sudoers 未放行 stop/start 时回退 cmd/main restart.
-function restartDsh() {
+// 按钮仍停在"启用", 判活被误导). 面板与插件市场共享单飞重启锁, 避免重复触发竞态.
+let lifecycleRestartBusy = false;
+let lifecycleRestartTimer = null;
+function runAppCenterRestart({ requireAuthorized = false, source = "panel" } = {}) {
+  const canStop = sudoMayRun(["/usr/local/bin/appcenter-cli", "stop", "dsh"]);
+  const canStart = sudoMayRun(["/usr/local/bin/appcenter-cli", "start", "dsh"]);
+  if (requireAuthorized && (!canStop || !canStart)) {
+    const missing = [!canStop ? "stop dsh" : "", !canStart ? "start dsh" : ""].filter(Boolean).join(", ");
+    const msg = `appcenter lifecycle not authorized (${missing})`;
+    console.error(`[${new Date().toISOString()}] host-shell(${source}): ${msg}`);
+    return { ok: false, status: 403, error: msg };
+  }
+  if (lifecycleRestartBusy) {
+    return { ok: false, status: 409, error: "restart already in progress" };
+  }
+  lifecycleRestartBusy = true;
+  clearTimeout(lifecycleRestartTimer);
+  lifecycleRestartTimer = setTimeout(() => { lifecycleRestartBusy = false; }, 90000);
+  lifecycleRestartTimer.unref();
+
   const log = fs.openSync(path.join(DATA_DIR, "dashboard.log"), "a");
-  const script = 'AC=/usr/local/bin/appcenter-cli; ' +
-    'if sudo -n "$AC" stop dsh && sudo -n "$AC" start dsh; then echo "appcenter lifecycle ok"; ' +
-    'else echo "appcenter stop/start not authorized, fallback to internal restart"; bash "$1" restart; fi';
-  const child = spawn("bash", ["-c", script, "dsh-restart", CMD_MAIN], { detached: true, stdio: ["ignore", log, log], env: childEnv() });
+  const script = canStop && canStart
+    ? 'AC=/usr/local/bin/appcenter-cli; echo "[host-shell] stopping dsh via appcenter-cli..."; sudo -n "$AC" stop dsh; rc1=$?; echo "[host-shell] stop rc=$rc1, starting dsh..."; sudo -n "$AC" start dsh; rc2=$?; echo "[host-shell] start rc=$rc2"; exit $rc2'
+    : 'echo "appcenter stop/start not authorized, fallback to internal restart"; bash "$1" restart';
+  const child = spawn("bash", ["-c", script, "dsh-restart", CMD_MAIN], {
+    detached: true,
+    stdio: ["ignore", log, log],
+    env: childEnv(),
+  });
+  const release = () => {
+    lifecycleRestartBusy = false;
+    clearTimeout(lifecycleRestartTimer);
+    lifecycleRestartTimer = null;
+    try { fs.closeSync(log); } catch {}
+  };
+  child.on("exit", release);
+  child.on("error", (err) => {
+    console.error(`[${new Date().toISOString()}] host-shell(${source}): spawn error ${err.message}`);
+    release();
+  });
   child.unref();
+  console.log(`[${new Date().toISOString()}] host-shell(${source}): restart dispatched (appcenter=${canStop && canStart})`);
+  return { ok: true, status: 202, msg: "restart dispatched", appcenter: canStop && canStart };
+}
+function restartDsh() {
+  return runAppCenterRestart({ requireAuthorized: false, source: "panel" });
 }
 // 重启面板自身 (hot-apply 覆盖 cmd/dashboard.js 后, 运行中的 node 仍是旧代码).
 // 不能直接 kill 自己再拉起 —— 进程死了没人负责重启; 故委托 cmd/main restart-dashboard
@@ -626,6 +668,7 @@ function restartDashboard() {
   // cmd/main 固定等 3s 再拉起新面板, 因此不会 EADDRINUSE.
   const t = setTimeout(() => {
     try { server.close(); } catch {}
+    try { controlServer.close(); } catch {}
     // 不等待存量连接, 立即释放端口并退出 (keep-alive 连接会拖住 server.close)
     try { server.closeAllConnections?.(); } catch {}
     setTimeout(() => process.exit(0), 200).unref();
@@ -888,17 +931,62 @@ function sudoAuthStatus() {
   // 误判未授权. 文本解析命中时跳过探测 (轮询零额外开销), 未命中时用退出码探测兜底.
   if (!install) install = sudoMayRun(["/usr/local/bin/appcenter-cli", "install-fpk", probe]);
   if (!hot) hot = sudoMayRun([CMD_MAIN, "hot-apply", probe]);
-  return { install, hot, authorized: install && hot };
+  const appStop = sudoMayRun(["/usr/local/bin/appcenter-cli", "stop", "dsh"]);
+  const appStart = sudoMayRun(["/usr/local/bin/appcenter-cli", "start", "dsh"]);
+  const lifecycle = appStop && appStart;
+  let sudoUser = "";
+  try { sudoUser = os.userInfo().username; } catch {}
+  return { install, hot, lifecycle, authorized: install && hot && lifecycle, sudoUser, probe };
 }
 function sudoAuthorized(cmd = "install-fpk") {
   const st = sudoAuthStatus();
   return cmd === "hot-apply" ? st.hot : st.install;
 }
 // sudoers 白名单跟随所选目录生成: 卷号通配 (/vol4 → /vol*), 支持官方 install-fpk、
-// 热覆盖 hot-apply, 以及「重启 dsh」所需的应用中心 stop/start (生命周期同步, issue #14 用户反馈)
+// 热覆盖 hot-apply, 以及「重启 dsh」所需的应用中心 stop/start (生命周期同步, issue #14 / #20 / #21)
 function sudoHintFor(dir) {
-  const pat = dir.replace(/^\/(vol\d+)/, "/vol*") + "/*";
-  return "echo 'dsh ALL=(root) NOPASSWD: /usr/local/bin/appcenter-cli install-fpk " + pat + ", /usr/local/bin/appcenter-cli stop dsh, /usr/local/bin/appcenter-cli start dsh, /var/apps/dsh/cmd/main hot-apply " + pat + "' | sudo tee /etc/sudoers.d/dsh-hotfix\nsudo chmod 440 /etc/sudoers.d/dsh-hotfix";
+  const pat = dir.replace(/^\/(vol\d+)/, "/vol*").replace(/ /g, "\\ ") + "/*";
+  const mainCmd = (CMD_MAIN || "/var/apps/dsh/cmd/main").replace(/ /g, "\\ ");
+  return "echo 'dsh ALL=(root) NOPASSWD: /usr/local/bin/appcenter-cli install-fpk " + pat + ", /usr/local/bin/appcenter-cli stop dsh, /usr/local/bin/appcenter-cli start dsh, " + mainCmd + " hot-apply " + pat + "' | sudo tee /etc/sudoers.d/dsh-hotfix\nsudo chmod 440 /etc/sudoers.d/dsh-hotfix";
+}
+
+// ---- OAuth 回环回调转发 (issue #23): NAS 场景下浏览器在用户电脑运行, 插件生成的
+// redirect_uri=http://127.0.0.1:<port>/oauth/callback 在电脑端无法连通 NAS 本机监听.
+// 严格限制仅允许本机 127.0.0.1 / localhost 的 /oauth/callback 路径, 防止 SSRF.
+function validateLoopbackOAuthUrl(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl || "").trim()); } catch { return { ok: false, err: "无效的 URL 格式" }; }
+  if (u.protocol !== "http:") return { ok: false, err: "仅支持 http:// 回环回调地址" };
+  if (u.hostname !== "127.0.0.1" && u.hostname !== "localhost") return { ok: false, err: "仅允许转发 127.0.0.1 或 localhost 回调" };
+  const port = Number(u.port);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return { ok: false, err: "回调端口必须在 1024–65535 之间" };
+  if (u.pathname !== "/oauth/callback") return { ok: false, err: "仅允许转发 /oauth/callback 路径" };
+  return { ok: true, port, path: u.pathname + u.search };
+}
+function relayLoopbackOAuth(rawUrl) {
+  const checked = validateLoopbackOAuthUrl(rawUrl);
+  if (!checked.ok) return Promise.resolve(checked);
+  return new Promise(resolve => {
+    const req = http.request({
+      host: "127.0.0.1",
+      port: checked.port,
+      path: checked.path,
+      method: "GET",
+      timeout: 8000,
+      headers: { Host: `127.0.0.1:${checked.port}` },
+    }, res => {
+      let body = "";
+      res.on("data", c => { if (body.length < 4096) body += c; });
+      res.on("end", () => {
+        const code = res.statusCode || 500;
+        if (code >= 200 && code < 400) resolve({ ok: true, status: code, location: res.headers.location || null });
+        else resolve({ ok: false, status: code, err: body.trim().slice(0, 200) || ("HTTP " + code) });
+      });
+    });
+    req.on("timeout", () => { req.destroy(); resolve({ ok: false, err: "连接本机回调端口超时（登录可能已超时，请重新点击登录）" }); });
+    req.on("error", e => resolve({ ok: false, err: `无法连接 127.0.0.1:${checked.port} (${e.message})，请确认插件仍处于等待登录状态` }));
+    req.end();
+  });
 }
 let updateBusy = false;
 async function updateDownload(force = false) {
@@ -1315,6 +1403,15 @@ a{color:inherit;text-decoration:none}
       <div id="plugins" class="list"><span class="dim">…</span></div>
     </div>
     <div class="row" style="color:var(--text-3);font-size:11.5px;margin-top:10px"><span data-i="pluginsHint"></span></div>
+    <details class="pcard" style="margin-top:10px">
+      <summary style="cursor:pointer;font-weight:600;font-size:12.5px" data-i="oauthRelayTitle"></summary>
+      <div class="hint" style="margin-top:6px;line-height:1.6" data-i="oauthRelayDesc"></div>
+      <div class="row" style="margin-top:8px">
+        <input id="oauthRelayInput" data-ip="oauthRelayPh" class="mono" style="flex:1;min-width:220px">
+        <button class="btn primary" onclick="relayOAuthCallback(this)" data-i="oauthRelayBtn"></button>
+      </div>
+      <div id="oauthRelayMsg" class="hint" style="margin-top:4px"></div>
+    </details>
   </section>
 
   <!-- 日志 -->
@@ -1360,8 +1457,8 @@ a{color:inherit;text-decoration:none}
 <script>
 const $=id=>document.getElementById(id);
 const I18N={
-zh:{sudoFoot:"授权命令仅限所选目录内的 fpk 安装与热覆盖; 更换下载目录后需重新授权",sudoRecheck:"重新检测",sudoPartial:"部分授权",sudoAlready:"已完成授权",cmdInstall:"标准安装",cmdHot:"热覆盖安装",sudoPartialTip:"还缺少这些命令的授权: {cmds}（缺失项会导致对应安装方式不可用）",applyNeedInstall:"尚未授权 install-fpk, 请先执行下方授权命令",applyNeedHot:"尚未授权 hot-apply, 请先执行下方授权命令",ver:"版本",notInstalled:"未安装",uploadFpk:"上传 fpk 安装",uploadHint:"NAS 拉不到 GitHub 时: 在电脑上下载 Release 的 fpk, 上传到此处 → 自动出现在下方列表 → 点「标准安装」或「强制覆盖热安装」",uploading:"上传中… 正在写入 NAS",uploadDone:"上传完成, 可在下方列表安装",uploadFail:"上传失败",uploadBadType:"仅支持 .fpk 文件",dlFailHint:"若 NAS 无法直连 GitHub: 用电脑下载 Release 的 fpk 后点「上传 fpk 安装」, 或配置下方出站代理",installThis:"装这个",title:"DeepSeek Harness 管理面板",panelSub:"管理面板",navDash:"总览",navSet:"设置",wsLabel:"工作区",dlStop:"停止",dlStopped:"已停止下载",copyLink:"复制直链",customGrepPh:"实时过滤日志…",scrollToBottom:"滚到底部",restarting:"重启中…",navPlugins:"插件",navLogs:"日志",restart:"重启 dsh",restartPanel:"重启面板",panelRestartTitle:"确认重启管理面板",panelRestartMsg:"面板进程会退出并由新进程接管 (约 3~5 秒), 期间页面短暂离线。热安装或覆盖 cmd/dashboard.js 后需重启面板才能加载新版本。确认继续?",panelRestartDone:"面板已重启, 正在重新加载…",refreshAll:"刷新全部",refresh:"刷新",loading:"加载中…",running:"运行中",notRunning:"未运行",health:"健康",uptime:"运行",statDsh:"dsh web",statFpk:"fpk 版本",statDisk:"数据区",statModel:"语音模型",statProxy:"网关代理",versionCard:"版本 / 更新",sudoCard:"sudo 授权 (安装前置)",proxyCard:"出站代理 (GitHub / Gitee)",proxyCardHint:"与 dsh 主进程共用 proxy.conf; 面板立即生效, dsh 重启后生效",proxyPh:"http://IP:端口 (留空保存 = 恢复直连)",proxySave:"保存代理",proxySaved:"已保存; dsh 主进程重启后同样生效",proxyBad:"格式无效, 需 http:// 开头",proxyCurrent:"当前代理",proxyNone:"未配置 (直连)",dirDefault:"默认 (dsh_home/update)",dirRefresh:"刷新目录列表",dirApiNA:"自定义目录需 fnOS ≥ 1.34.0: 在 应用设置 → 授权目录 添加后点刷新 (官方开放 API)",dirSaved:"下载目录已保存",fpkVer:"fpk 版本",dshInstalled:"已装 dsh 版本",upstreamVer:"上游官方版本",projectRel:"本项目最新 Release",isLatest:"已是最新",hasNew:"发现新版",detectFail:"探测失败",hotDownload:"一键下载到 NAS",forceDownload:"强制重新下载本版",autoUpdTitle:"定时强制更新",autoUpdEnable:"启用",autoUpdNext:"下次",autoUpdLast:"上次",autoUpdSaved:"定时更新设置已保存",autoUpdHint:"到点自动检查新版, 有更新则强制覆盖热安装并重启服务 (需已授权 hot-apply; 面板需保持运行)",hotHint:"GitHub 直链",downloading:"下载中…",dlDone:"下载完成",dlFail:"下载失败",dlEta:"剩余",dlSpeed:"速度",updateFilesTitle:"已下载的更新",noUpdateFiles:"update 目录为空",installUpdate:"标准安装 (appcenter-cli)",hotApplyUpdate:"强制覆盖热安装 (解包替换)",applySkipTitle:"fnOS 跳过了安装",applySkipMsg:"fnOS 应用中心把这次安装判为「已安装」直接跳过 (对 rc 预发布版本号的已知行为), 版本没有变化。\\n\\n改用「强制覆盖热安装」可以绕过版本校验, 原地解包覆盖并自动重启服务。现在执行吗?",sudoNeed:"首次使用前需配置一次 sudo 白名单（永久生效，仅放行所选目录内的 fpk 安装与热覆盖）",sudoAuthorized:"已授权",sudoNotAuthorized:"未授权",copy:"复制",copied:"已复制",delUpdQ:"删除已下载的 {name} ?",updateWays:"更新方式: ① 面板一键下载 → 安装更新 (标准安装或同版本强制覆盖) ② 下载 GitHub Release fpk → 应用中心手动安装",pluginsHint:"安装 @deepseek-ai/* 自动钉到已装 dsh 版本 · bundles 开关重启 dsh 生效 · 官方实验性插件也可在 dsh 内置插件页管理 (组件级开关)",thirdParty:"第三方插件",officialExp:"官方实验性插件",officialHintLine:"也可在 dsh 内置插件页管理 (组件级开关)",badgeThird:"第三方",badgeOfficial:"官方实验",badgeOfficialFormal:"官方",badgeBundleOnly:"仅 bundles",enabled:"启用中",disabled:"已禁用",enableQ:"启用",disableQ:"禁用",noPlugins:"未安装第三方 / 官方实验性插件",coreBundles:"核心 bundles: ",versionMismatch:"与 dsh 版本不一致",mismatchTip:"版本不一致: 可在本面板重装该插件 (自动钉到当前 dsh 版本), 或在 dsh 插件页升级",installPlugin:"安装",newpkgPh:"@scope/plugin-name 或 包名",installing:"安装中… 最长 5 分钟",pinConfirmTitle:"安装官方插件",pinConfirmMsg:"将安装 {name}@{ver} (自动钉到已装 dsh 版本)。确认继续?",pluginCount:"插件",consistencyWarn:"版本不一致",restartConfirmTitle:"确认重启服务",restartConfirmMsg:"确定要重启 dsh 吗? 将通过应用中心停用+启用 (状态与实际进程保持一致), 管理面板会短暂离线, 约 1 分钟内自动恢复连接。若未授权 appcenter stop/start 则回退内部重启。",restartSent:"重启指令已发送…",restartDone:"重启完成",restartTimeout:"重启超时, 请刷新页面检查",fence403:"被信任围栏拒绝 (403)",reqFail:"请求失败: ",opFail:"操作失败",enableConfirmTitle:"启用插件确认",disableConfirmTitle:"禁用插件确认",enableConfirmMsg:"确定要启用插件 {name} 吗? 修改配置后需重启 dsh 才能生效。",disableConfirmMsg:"确定要禁用插件 {name} 吗? 禁用后此插件将被移出活动 bundles, 需重启 dsh 生效。",removeConfirmTitle:"删除插件确认",removeConfirmMsg:"确定要彻底删除插件 {name} 吗? 将从 profiles/web/package.json 彻底移除并清理依赖。此操作无法撤销!",deleteConfirmTitle:"删除文件确认",enableDone:"已启用, 重启 dsh 生效",disableDone:"已禁用, 重启 dsh 生效",removeDone:"已删除",removeDonePnpm:"已删除 (pnpm remove 完成)",removeDoneNo:"已删除 (pnpm 不可用, 仅移出 bundles)",removeFail:"删除失败",addDone:"已安装并启用, 重启 dsh 生效",addFail:"安装失败",applyConfirmTitle:"确认标准安装",applyConfirmMsg:"确定使用 appcenter-cli 覆盖安装此版本吗? 安装期间系统会自动重启 dsh 服务, 管理面板将短暂离线约 1 分钟。",hotApplyConfirmTitle:"确认强制覆盖热安装",hotApplyConfirmMsg:"将直接解包 fpk 内置的产物原地覆盖当前应用 (无需经过系统版本递增校验, 适合同版本补丁修复或重装), 覆盖后会自动重启服务。确认继续?",applySent:"安装指令已下发, App Center 安装中… 约 1 分钟后刷新页面",hotApplySent:"热安装指令已下发, 正在原地覆盖并重启服务… 约 20 秒后刷新页面",applyFail:"安装失败: 可能未授权 sudo",applyNeedAuth:"尚未授权 sudo, 请先执行下方授权命令",logApp:"app.log (生命周期)",logDsh:"dsh.log (dsh 输出)",logPanel:"dashboard.log (本面板)",autoRefresh:"自动刷新(5s)",emptyLog:"(空)",logToday:"今天",logAllDays:"全部日期",upgradedTitle:"🎉 fpk 已升级: {old} → {new}",viewNotes:"查看更新说明",confirm:"确定",cancel:"取消",dataDirLabel:"数据区",sudoSteps:"操作步骤：\\n1. 用 SSH 登录 NAS（管理员账号）\\n2. 复制下方命令并粘贴执行\\n3. 回到本页点「重新检测」"},
-en:{sudoFoot:"Command is limited to installing/overlaying fpk from the selected dir; re-authorize after changing the dir",sudoRecheck:"Re-check",sudoPartial:"Partial",sudoAlready:"Authorized",cmdInstall:"Standard install",cmdHot:"Hot overlay",sudoPartialTip:"Missing authorization for: {cmds} (the corresponding install mode will fail)",applyNeedInstall:"install-fpk not authorized yet, run the grant command below first",applyNeedHot:"hot-apply not authorized yet, run the grant command below first",ver:"Version",notInstalled:"Not installed",uploadFpk:"Upload fpk",uploadHint:"When the NAS cannot reach GitHub: download the Release fpk on your computer, upload it here → it appears in the list below → click Standard Install or Force Overlay Hot Install",uploading:"Uploading… writing to NAS",uploadDone:"Upload complete, install it from the list below",uploadFail:"Upload failed",uploadBadType:"Only .fpk files are supported",dlFailHint:"If the NAS cannot reach GitHub: download the Release fpk on your PC and use Upload fpk, or configure the outbound proxy below",installThis:"Install this",title:"DeepSeek Harness Console",panelSub:"Console",navDash:"Overview",navSet:"Settings",wsLabel:"Workspace",dlStop:"Stop",dlStopped:"Download stopped",copyLink:"Copy link",customGrepPh:"Filter logs in real-time…",scrollToBottom:"Scroll to bottom",restarting:"Restarting…",navPlugins:"Plugins",navLogs:"Logs",restart:"Restart dsh",restartPanel:"Restart panel",panelRestartTitle:"Restart Console",panelRestartMsg:"The panel process will exit and a new one takes over (~3-5s); the page goes offline briefly. Restart after a hot install or when cmd/dashboard.js was replaced. Continue?",panelRestartDone:"Panel restarted, reloading…",refreshAll:"Refresh all",refresh:"Refresh",loading:"Loading…",running:"Running",notRunning:"Stopped",health:"Health",uptime:"Uptime",statDsh:"dsh web",statFpk:"fpk version",statDisk:"Data dir",statModel:"Voice model",statProxy:"Gateway proxy",versionCard:"Version / Update",sudoCard:"sudo Grant (install prerequisite)",proxyCard:"Outbound proxy (GitHub / Gitee)",proxyCardHint:"Shared proxy.conf with dsh main process; effective for panel immediately, for dsh after restart",proxyPh:"http://IP:port (save empty = direct)",proxySave:"Save proxy",proxySaved:"Saved; also applies to dsh main process after restart",proxyBad:"Invalid format, must start with http://",proxyCurrent:"Current proxy",proxyNone:"Not configured (direct)",dirDefault:"Default (dsh_home/update)",dirRefresh:"Refresh dir list",dirApiNA:"Custom dir needs fnOS ≥ 1.34.0: add it in App Settings → Authorized dirs, then refresh (official open API)",dirSaved:"Download dir saved",fpkVer:"fpk version",dshInstalled:"Installed dsh",upstreamVer:"Upstream official",projectRel:"Latest project Release",isLatest:"Up to date",hasNew:"New version",detectFail:"Not detected",hotDownload:"Download to NAS",forceDownload:"Force Re-download",autoUpdTitle:"Scheduled Force Update",autoUpdEnable:"Enable",autoUpdNext:"Next",autoUpdLast:"Last",autoUpdSaved:"Schedule saved",autoUpdHint:"At the scheduled time, check for a new Release and, if any, force overlay hot install + service restart (requires hot-apply sudo grant; panel must stay running)",hotHint:"GitHub direct link",downloading:"Downloading…",dlDone:"Download complete",dlFail:"Download failed",dlEta:"ETA",dlSpeed:"Speed",updateFilesTitle:"Downloaded updates",noUpdateFiles:"update dir is empty",installUpdate:"Standard Install (appcenter-cli)",hotApplyUpdate:"Force Overlay Hot Install",applySkipTitle:"fnOS skipped the install",applySkipMsg:"fnOS App Center judged this install as 'already installed' and skipped it (known behavior with rc pre-release version numbers) — the version did not change.\\n\\nUse 'Force Overlay Hot Install' to bypass the version check: unpack in place, overlay, and restart automatically. Run it now?",sudoNeed:"One-time sudo whitelist setup required (persistent; only allows installing/overlaying fpk from the selected dir)",sudoAuthorized:"Authorized",sudoNotAuthorized:"Not authorized",copy:"Copy",copied:"Copied",delUpdQ:"Delete downloaded {name} ?",updateWays:"Update paths: ① panel download → install update (standard or force overlay) ② download GitHub Release fpk → App Center manual install",pluginsHint:"Installing @deepseek-ai/* pins to installed dsh version · bundle toggles take effect after dsh restart · official experimental plugins can also be managed in dsh built-in plugin page",thirdParty:"Third-party plugins",officialExp:"Official experimental",officialHintLine:"Also manageable in the dsh built-in plugin page (component toggles)",badgeThird:"3rd-party",badgeOfficial:"Official exp.",badgeOfficialFormal:"Official",badgeBundleOnly:"bundles only",enabled:"Enabled",disabled:"Disabled",enableQ:"Enable",disableQ:"Disable",noPlugins:"No third-party or official experimental plugins installed",coreBundles:"Core bundles: ",versionMismatch:"Version mismatch",mismatchTip:"Version mismatch: reinstall this plugin here (pins to current dsh version) or upgrade it in the dsh plugin page",installPlugin:"Install",newpkgPh:"@scope/plugin-name or name",installing:"Installing… up to 5 min",pinConfirmTitle:"Install official plugin",pinConfirmMsg:"Will install {name}@{ver} (pinned to installed dsh version). Continue?",pluginCount:"Plugins",consistencyWarn:"Mismatch",restartConfirmTitle:"Restart Service",restartConfirmMsg:"Restart dsh via App Center disable+enable (keeps UI state in sync)? The panel goes offline briefly and auto-recovers within ~1 min. Falls back to internal restart if appcenter stop/start is not authorized.",restartSent:"Restart command sent…",restartDone:"Restart complete",restartTimeout:"Restart timed out, please refresh",fence403:"Blocked by trust fence (403)",reqFail:"Request failed: ",opFail:"Operation failed",enableConfirmTitle:"Enable Plugin",disableConfirmTitle:"Disable Plugin",enableConfirmMsg:"Enable plugin {name}? Takes effect after restarting dsh.",disableConfirmMsg:"Disable plugin {name}? Removed from active bundles, takes effect after restarting dsh.",removeConfirmTitle:"Remove Plugin",removeConfirmMsg:"Permanently delete {name}? Removed from profiles/web/package.json with dependencies cleaned. Cannot be undone!",deleteConfirmTitle:"Delete File",enableDone:"Enabled, takes effect after dsh restart",disableDone:"Disabled, takes effect after dsh restart",removeDone:"Deleted",removeDonePnpm:"Deleted (pnpm remove done)",removeDoneNo:"Deleted (pnpm unavailable, bundles only)",removeFail:"Delete failed",addDone:"Installed & enabled, takes effect after dsh restart",addFail:"Install failed",applyConfirmTitle:"Confirm Standard Update",applyConfirmMsg:"Install this fpk update via appcenter-cli? dsh will restart automatically and the panel will be offline for about 1 minute.",hotApplyConfirmTitle:"Confirm Force Overlay Update",hotApplyConfirmMsg:"Directly unpack and overlay the application artifacts from fpk (bypasses fnOS version increment check, ideal for same-version hotfixes). The service will restart automatically. Continue?",applySent:"Install dispatched, App Center installing… refresh in ~1 min",hotApplySent:"Hot overlay dispatched, restarting service… refresh in ~20s",applyFail:"Install failed: sudo not granted?",applyNeedAuth:"sudo not granted yet, run the grant command below first",logApp:"app.log (lifecycle)",logDsh:"dsh.log (dsh output)",logPanel:"dashboard.log (panel)",autoRefresh:"Auto (5s)",emptyLog:"(empty)",logToday:"Today",logAllDays:"All days",upgradedTitle:"🎉 fpk upgraded: {old} → {new}",viewNotes:"Release notes",confirm:"Confirm",cancel:"Cancel",dataDirLabel:"data dir",sudoSteps:"Steps:\\n1. SSH into the NAS as admin\\n2. Copy the command below and run it\\n3. Click Re-check here"},
+zh:{sudoFoot:"授权命令仅限所选目录内的 fpk 安装与热覆盖; 更换下载目录后需重新授权",sudoRecheck:"重新检测",sudoPartial:"部分授权",sudoAlready:"已完成授权",cmdInstall:"标准安装",cmdHot:"热覆盖安装",cmdLifecycle:"应用中心停启",sudoPartialTip:"还缺少这些命令的授权: {cmds}（缺失项会导致对应安装/重启功能不可用）",oauthRelayTitle:"外部浏览器 OAuth 回调转发（Agents Anywhere 等插件）",oauthRelayDesc:"远程使用外部浏览器授权后，若页面跳转到 http://127.0.0.1:.../oauth/callback 显示无法访问，请复制浏览器地址栏完整 URL 粘贴到此处由 NAS 本机转发完成登录。",oauthRelayBtn:"转发回调",oauthRelayPh:"http://127.0.0.1:xxxxx/oauth/callback?code=...",oauthRelayDone:"已转发到 NAS 本机，请切回 DSH 页面查看连接状态",oauthRelayEmpty:"请先粘贴 http://127.0.0.1:... 回调链接",applyNeedInstall:"尚未授权 install-fpk, 请先执行下方授权命令",applyNeedHot:"尚未授权 hot-apply, 请先执行下方授权命令",ver:"版本",notInstalled:"未安装",uploadFpk:"上传 fpk 安装",uploadHint:"NAS 拉不到 GitHub 时: 在电脑上下载 Release 的 fpk, 上传到此处 → 自动出现在下方列表 → 点「标准安装」或「强制覆盖热安装」",uploading:"上传中… 正在写入 NAS",uploadDone:"上传完成, 可在下方列表安装",uploadFail:"上传失败",uploadBadType:"仅支持 .fpk 文件",dlFailHint:"若 NAS 无法直连 GitHub: 用电脑下载 Release 的 fpk 后点「上传 fpk 安装」, 或配置下方出站代理",installThis:"装这个",title:"DeepSeek Harness 管理面板",panelSub:"管理面板",navDash:"总览",navSet:"设置",wsLabel:"工作区",dlStop:"停止",dlStopped:"已停止下载",copyLink:"复制直链",customGrepPh:"实时过滤日志…",scrollToBottom:"滚到底部",restarting:"重启中…",navPlugins:"插件",navLogs:"日志",restart:"重启 dsh",restartPanel:"重启面板",panelRestartTitle:"确认重启管理面板",panelRestartMsg:"面板进程会退出并由新进程接管 (约 3~5 秒), 期间页面短暂离线。热安装或覆盖 cmd/dashboard.js 后需重启面板才能加载新版本。确认继续?",panelRestartDone:"面板已重启, 正在重新加载…",refreshAll:"刷新全部",refresh:"刷新",loading:"加载中…",running:"运行中",notRunning:"未运行",health:"健康",uptime:"运行",statDsh:"dsh web",statFpk:"fpk 版本",statDisk:"数据区",statModel:"语音模型",statProxy:"网关代理",versionCard:"版本 / 更新",sudoCard:"sudo 授权 (安装前置)",proxyCard:"出站代理 (GitHub / Gitee)",proxyCardHint:"与 dsh 主进程共用 proxy.conf; 面板立即生效, dsh 重启后生效",proxyPh:"http://IP:端口 (留空保存 = 恢复直连)",proxySave:"保存代理",proxySaved:"已保存; dsh 主进程重启后同样生效",proxyBad:"格式无效, 需 http:// 开头",proxyCurrent:"当前代理",proxyNone:"未配置 (直连)",dirDefault:"默认 (dsh_home/update)",dirRefresh:"刷新目录列表",dirApiNA:"自定义目录需 fnOS ≥ 1.34.0: 在 应用设置 → 授权目录 添加后点刷新 (官方开放 API)",dirSaved:"下载目录已保存",fpkVer:"fpk 版本",dshInstalled:"已装 dsh 版本",upstreamVer:"上游官方版本",projectRel:"本项目最新 Release",isLatest:"已是最新",hasNew:"发现新版",detectFail:"探测失败",hotDownload:"一键下载到 NAS",forceDownload:"强制重新下载本版",autoUpdTitle:"定时强制更新",autoUpdEnable:"启用",autoUpdNext:"下次",autoUpdLast:"上次",autoUpdSaved:"定时更新设置已保存",autoUpdHint:"到点自动检查新版, 有更新则强制覆盖热安装并重启服务 (需已授权 hot-apply; 面板需保持运行)",hotHint:"GitHub 直链",downloading:"下载中…",dlDone:"下载完成",dlFail:"下载失败",dlEta:"剩余",dlSpeed:"速度",updateFilesTitle:"已下载的更新",noUpdateFiles:"update 目录为空",installUpdate:"标准安装 (appcenter-cli)",hotApplyUpdate:"强制覆盖热安装 (解包替换)",applySkipTitle:"fnOS 跳过了安装",applySkipMsg:"fnOS 应用中心把这次安装判为「已安装」直接跳过 (对 rc 预发布版本号的已知行为), 版本没有变化。\\n\\n改用「强制覆盖热安装」可以绕过版本校验, 原地解包覆盖并自动重启服务。现在执行吗?",sudoNeed:"首次使用前需配置一次 sudo 白名单（永久生效，仅放行所选目录内的 fpk 安装与热覆盖）",sudoAuthorized:"已授权",sudoNotAuthorized:"未授权",copy:"复制",copied:"已复制",delUpdQ:"删除已下载的 {name} ?",updateWays:"更新方式: ① 面板一键下载 → 安装更新 (标准安装或同版本强制覆盖) ② 下载 GitHub Release fpk → 应用中心手动安装",pluginsHint:"安装 @deepseek-ai/* 自动钉到已装 dsh 版本 · bundles 开关重启 dsh 生效 · 官方实验性插件也可在 dsh 内置插件页管理 (组件级开关)",thirdParty:"第三方插件",officialExp:"官方实验性插件",officialHintLine:"也可在 dsh 内置插件页管理 (组件级开关)",badgeThird:"第三方",badgeOfficial:"官方实验",badgeOfficialFormal:"官方",badgeBundleOnly:"仅 bundles",enabled:"启用中",disabled:"已禁用",enableQ:"启用",disableQ:"禁用",noPlugins:"未安装第三方 / 官方实验性插件",coreBundles:"核心 bundles: ",versionMismatch:"与 dsh 版本不一致",mismatchTip:"版本不一致: 可在本面板重装该插件 (自动钉到当前 dsh 版本), 或在 dsh 插件页升级",installPlugin:"安装",newpkgPh:"@scope/plugin-name 或 包名",installing:"安装中… 最长 5 分钟",pinConfirmTitle:"安装官方插件",pinConfirmMsg:"将安装 {name}@{ver} (自动钉到已装 dsh 版本)。确认继续?",pluginCount:"插件",consistencyWarn:"版本不一致",restartConfirmTitle:"确认重启服务",restartConfirmMsg:"确定要重启 dsh 吗? 将通过应用中心停用+启用 (状态与实际进程保持一致), 管理面板会短暂离线, 约 1 分钟内自动恢复连接。若未授权 appcenter stop/start 则回退内部重启。",restartSent:"重启指令已发送…",restartDone:"重启完成",restartTimeout:"重启超时, 请刷新页面检查",fence403:"被信任围栏拒绝 (403)",reqFail:"请求失败: ",opFail:"操作失败",enableConfirmTitle:"启用插件确认",disableConfirmTitle:"禁用插件确认",enableConfirmMsg:"确定要启用插件 {name} 吗? 修改配置后需重启 dsh 才能生效。",disableConfirmMsg:"确定要禁用插件 {name} 吗? 禁用后此插件将被移出活动 bundles, 需重启 dsh 生效。",removeConfirmTitle:"删除插件确认",removeConfirmMsg:"确定要彻底删除插件 {name} 吗? 将从 profiles/web/package.json 彻底移除并清理依赖。此操作无法撤销!",deleteConfirmTitle:"删除文件确认",enableDone:"已启用, 重启 dsh 生效",disableDone:"已禁用, 重启 dsh 生效",removeDone:"已删除",removeDonePnpm:"已删除 (pnpm remove 完成)",removeDoneNo:"已删除 (pnpm 不可用, 仅移出 bundles)",removeFail:"删除失败",addDone:"已安装并启用, 重启 dsh 生效",addFail:"安装失败",applyConfirmTitle:"确认标准安装",applyConfirmMsg:"确定使用 appcenter-cli 覆盖安装此版本吗? 安装期间系统会自动重启 dsh 服务, 管理面板将短暂离线约 1 分钟。",hotApplyConfirmTitle:"确认强制覆盖热安装",hotApplyConfirmMsg:"将直接解包 fpk 内置的产物原地覆盖当前应用 (无需经过系统版本递增校验, 适合同版本补丁修复或重装), 覆盖后会自动重启服务。确认继续?",applySent:"安装指令已下发, App Center 安装中… 约 1 分钟后刷新页面",hotApplySent:"热安装指令已下发, 正在原地覆盖并重启服务… 约 20 秒后刷新页面",applyFail:"安装失败: 可能未授权 sudo",applyNeedAuth:"尚未授权 sudo, 请先执行下方授权命令",logApp:"app.log (生命周期)",logDsh:"dsh.log (dsh 输出)",logPanel:"dashboard.log (本面板)",autoRefresh:"自动刷新(5s)",emptyLog:"(空)",logToday:"今天",logAllDays:"全部日期",upgradedTitle:"🎉 fpk 已升级: {old} → {new}",viewNotes:"查看更新说明",confirm:"确定",cancel:"取消",dataDirLabel:"数据区",sudoSteps:"操作步骤：\\n1. 用 SSH 登录 NAS（管理员账号）\\n2. 复制下方命令并粘贴执行\\n3. 回到本页点「重新检测」"},
+en:{sudoFoot:"Command is limited to installing/overlaying fpk from the selected dir; re-authorize after changing the dir",sudoRecheck:"Re-check",sudoPartial:"Partial",sudoAlready:"Authorized",cmdInstall:"Standard install",cmdHot:"Hot overlay",cmdLifecycle:"App Center stop/start",sudoPartialTip:"Missing authorization for: {cmds} (the corresponding action will fail)",oauthRelayTitle:"External Browser OAuth Callback Relay (Agents Anywhere, etc.)",oauthRelayDesc:"When authorizing from a remote PC browser, if redirect lands on http://127.0.0.1:.../oauth/callback and fails to connect, copy the full URL from the browser address bar and paste it here to complete login on the NAS.",oauthRelayBtn:"Relay callback",oauthRelayPh:"http://127.0.0.1:xxxxx/oauth/callback?code=...",oauthRelayDone:"Relayed to NAS localhost, switch back to DSH to check connection status",oauthRelayEmpty:"Paste the http://127.0.0.1:... callback URL first",applyNeedInstall:"install-fpk not authorized yet, run the grant command below first",applyNeedHot:"hot-apply not authorized yet, run the grant command below first",ver:"Version",notInstalled:"Not installed",uploadFpk:"Upload fpk",uploadHint:"When the NAS cannot reach GitHub: download the Release fpk on your computer, upload it here → it appears in the list below → click Standard Install or Force Overlay Hot Install",uploading:"Uploading… writing to NAS",uploadDone:"Upload complete, install it from the list below",uploadFail:"Upload failed",uploadBadType:"Only .fpk files are supported",dlFailHint:"If the NAS cannot reach GitHub: download the Release fpk on your PC and use Upload fpk, or configure the outbound proxy below",installThis:"Install this",title:"DeepSeek Harness Console",panelSub:"Console",navDash:"Overview",navSet:"Settings",wsLabel:"Workspace",dlStop:"Stop",dlStopped:"Download stopped",copyLink:"Copy link",customGrepPh:"Filter logs in real-time…",scrollToBottom:"Scroll to bottom",restarting:"Restarting…",navPlugins:"Plugins",navLogs:"Logs",restart:"Restart dsh",restartPanel:"Restart panel",panelRestartTitle:"Restart Console",panelRestartMsg:"The panel process will exit and a new one takes over (~3-5s); the page goes offline briefly. Restart after a hot install or when cmd/dashboard.js was replaced. Continue?",panelRestartDone:"Panel restarted, reloading…",refreshAll:"Refresh all",refresh:"Refresh",loading:"Loading…",running:"Running",notRunning:"Stopped",health:"Health",uptime:"Uptime",statDsh:"dsh web",statFpk:"fpk version",statDisk:"Data dir",statModel:"Voice model",statProxy:"Gateway proxy",versionCard:"Version / Update",sudoCard:"sudo Grant (install prerequisite)",proxyCard:"Outbound proxy (GitHub / Gitee)",proxyCardHint:"Shared proxy.conf with dsh main process; effective for panel immediately, for dsh after restart",proxyPh:"http://IP:port (save empty = direct)",proxySave:"Save proxy",proxySaved:"Saved; also applies to dsh main process after restart",proxyBad:"Invalid format, must start with http://",proxyCurrent:"Current proxy",proxyNone:"Not configured (direct)",dirDefault:"Default (dsh_home/update)",dirRefresh:"Refresh dir list",dirApiNA:"Custom dir needs fnOS ≥ 1.34.0: add it in App Settings → Authorized dirs, then refresh (official open API)",dirSaved:"Download dir saved",fpkVer:"fpk version",dshInstalled:"Installed dsh",upstreamVer:"Upstream official",projectRel:"Latest project Release",isLatest:"Up to date",hasNew:"New version",detectFail:"Not detected",hotDownload:"Download to NAS",forceDownload:"Force Re-download",autoUpdTitle:"Scheduled Force Update",autoUpdEnable:"Enable",autoUpdNext:"Next",autoUpdLast:"Last",autoUpdSaved:"Schedule saved",autoUpdHint:"At the scheduled time, check for a new Release and, if any, force overlay hot install + service restart (requires hot-apply sudo grant; panel must stay running)",hotHint:"GitHub direct link",downloading:"Downloading…",dlDone:"Download complete",dlFail:"Download failed",dlEta:"ETA",dlSpeed:"Speed",updateFilesTitle:"Downloaded updates",noUpdateFiles:"update dir is empty",installUpdate:"Standard Install (appcenter-cli)",hotApplyUpdate:"Force Overlay Hot Install",applySkipTitle:"fnOS skipped the install",applySkipMsg:"fnOS App Center judged this install as 'already installed' and skipped it (known behavior with rc pre-release version numbers) — the version did not change.\\n\\nUse 'Force Overlay Hot Install' to bypass the version check: unpack in place, overlay, and restart automatically. Run it now?",sudoNeed:"One-time sudo whitelist setup required (persistent; only allows installing/overlaying fpk from the selected dir)",sudoAuthorized:"Authorized",sudoNotAuthorized:"Not authorized",copy:"Copy",copied:"Copied",delUpdQ:"Delete downloaded {name} ?",updateWays:"Update paths: ① panel download → install update (standard or force overlay) ② download GitHub Release fpk → App Center manual install",pluginsHint:"Installing @deepseek-ai/* pins to installed dsh version · bundle toggles take effect after dsh restart · official experimental plugins can also be managed in dsh built-in plugin page",thirdParty:"Third-party plugins",officialExp:"Official experimental",officialHintLine:"Also manageable in the dsh built-in plugin page (component toggles)",badgeThird:"3rd-party",badgeOfficial:"Official exp.",badgeOfficialFormal:"Official",badgeBundleOnly:"bundles only",enabled:"Enabled",disabled:"Disabled",enableQ:"Enable",disableQ:"Disable",noPlugins:"No third-party or official experimental plugins installed",coreBundles:"Core bundles: ",versionMismatch:"Version mismatch",mismatchTip:"Version mismatch: reinstall this plugin here (pins to current dsh version) or upgrade it in the dsh plugin page",installPlugin:"Install",newpkgPh:"@scope/plugin-name or name",installing:"Installing… up to 5 min",pinConfirmTitle:"Install official plugin",pinConfirmMsg:"Will install {name}@{ver} (pinned to installed dsh version). Continue?",pluginCount:"Plugins",consistencyWarn:"Mismatch",restartConfirmTitle:"Restart Service",restartConfirmMsg:"Restart dsh via App Center disable+enable (keeps UI state in sync)? The panel goes offline briefly and auto-recovers within ~1 min. Falls back to internal restart if appcenter stop/start is not authorized.",restartSent:"Restart command sent…",restartDone:"Restart complete",restartTimeout:"Restart timed out, please refresh",fence403:"Blocked by trust fence (403)",reqFail:"Request failed: ",opFail:"Operation failed",enableConfirmTitle:"Enable Plugin",disableConfirmTitle:"Disable Plugin",enableConfirmMsg:"Enable plugin {name}? Takes effect after restarting dsh.",disableConfirmMsg:"Disable plugin {name}? Removed from active bundles, takes effect after restarting dsh.",removeConfirmTitle:"Remove Plugin",removeConfirmMsg:"Permanently delete {name}? Removed from profiles/web/package.json with dependencies cleaned. Cannot be undone!",deleteConfirmTitle:"Delete File",enableDone:"Enabled, takes effect after dsh restart",disableDone:"Disabled, takes effect after dsh restart",removeDone:"Deleted",removeDonePnpm:"Deleted (pnpm remove done)",removeDoneNo:"Deleted (pnpm unavailable, bundles only)",removeFail:"Delete failed",addDone:"Installed & enabled, takes effect after dsh restart",addFail:"Install failed",applyConfirmTitle:"Confirm Standard Update",applyConfirmMsg:"Install this fpk update via appcenter-cli? dsh will restart automatically and the panel will be offline for about 1 minute.",hotApplyConfirmTitle:"Confirm Force Overlay Update",hotApplyConfirmMsg:"Directly unpack and overlay the application artifacts from fpk (bypasses fnOS version increment check, ideal for same-version hotfixes). The service will restart automatically. Continue?",applySent:"Install dispatched, App Center installing… refresh in ~1 min",hotApplySent:"Hot overlay dispatched, restarting service… refresh in ~20s",applyFail:"Install failed: sudo not granted?",applyNeedAuth:"sudo not granted yet, run the grant command below first",logApp:"app.log (lifecycle)",logDsh:"dsh.log (dsh output)",logPanel:"dashboard.log (panel)",autoRefresh:"Auto (5s)",emptyLog:"(empty)",logToday:"Today",logAllDays:"All days",upgradedTitle:"🎉 fpk upgraded: {old} → {new}",viewNotes:"Release notes",confirm:"Confirm",cancel:"Cancel",dataDirLabel:"data dir",sudoSteps:"Steps:\\n1. SSH into the NAS as admin\\n2. Copy the command below and run it\\n3. Click Re-check here"},
 };
 let LANG=localStorage.getItem("dsh-lang")||((navigator.language||"").toLowerCase().indexOf("zh")===0?"zh":"en");
 function t(k){const d=I18N[LANG]||I18N.zh;return d[k]!==undefined?d[k]:(I18N.zh[k]!==undefined?I18N.zh[k]:k)}
@@ -1484,7 +1581,7 @@ async function recheckSudo(btn){
   // 重渲染授权卡片与徽标 (授权区已迁至设置页, 只重渲染设置页即可)
   await loadSet();
   if(st.authorized) toast(t("sudoAuthorized"));
-  else if(st.install||st.hot) toast(t("sudoPartialTip").replace("{cmds}",[!st.install?t("cmdInstall"):"",!st.hot?t("cmdHot"):""].filter(Boolean).join("、")),1);
+  else if(st.install||st.hot||st.lifecycle) toast(t("sudoPartialTip").replace("{cmds}",[!st.install?t("cmdInstall"):"",!st.hot?t("cmdHot"):"",!st.lifecycle?t("cmdLifecycle"):""].filter(Boolean).join("、")),1);
   else toast(t("sudoNotAuthorized"),1);
 }
 async function loadVersion(){const d=await api("/api/version");if(!d)return;
@@ -1558,18 +1655,19 @@ async function loadSet(){
     '<button class="btn primary" onclick="copyText(SUDO_CMD,this)">'+svg(ICONS.copy)+"<span>"+t("copy")+"</span></button>"+
     '<button class="btn" onclick="recheckSudo(this)">'+svg(ICONS.refresh)+"<span>"+t("sudoRecheck")+"</span></button></div>"+
     '</div>';
-  // 授权状态细分: 绿色=两条命令都已放行; 黄色=部分放行(明确标出缺哪条); 灰色=未授权
+  // 授权状态细分: 绿色=三条规则均已放行; 黄色=部分放行(明确标出缺哪条); 灰色=未授权
   const badge=$("setSudoBadge");
-  if(badge)badge.innerHTML=st.authorized?pill(t("sudoAuthorized"),"ok"):(st.install||st.hot)?pill(t("sudoPartial"),"warnp"):pill(t("sudoNotAuthorized"),"warnp");
+  if(badge)badge.innerHTML=st.authorized?pill(t("sudoAuthorized"),"ok"):(st.install||st.hot||st.lifecycle)?pill(t("sudoPartial"),"warnp"):pill(t("sudoNotAuthorized"),"warnp");
   const ss=$("setSudo");
   if(ss){
     let sh="";
-    if(st.install||st.hot||!st.authorized){
-      if(!st.authorized&&(st.install||st.hot)){
-        const missing=[!st.install?(t("cmdInstall")+" (install-fpk)"):"", !st.hot?(t("cmdHot")+" (hot-apply)"):""].filter(Boolean).join("、");
+    if(!st.authorized){
+      if(st.install||st.hot||st.lifecycle){
+        const missing=[!st.install?(t("cmdInstall")+" (install-fpk)"):"", !st.hot?(t("cmdHot")+" (hot-apply)"):"", !st.lifecycle?(t("cmdLifecycle")+" (stop/start dsh)"):""].filter(Boolean).join("、");
         sh+='<div class="sudo-missing" style="margin-bottom:8px">⚠ '+t("sudoPartialTip").replace("{cmds}",esc(missing))+'</div>';
       }
       sh+=sudoBlock;
+      if(st.sudoUser||st.probe) sh+='<div class="hint mono" style="margin-top:6px">user='+esc(st.sudoUser||"?")+' · probe='+esc(st.probe||"?")+'</div>';
     }else{
       sh+='<div class="row dim">'+pill(t("sudoAuthorized"),"ok")+' '+t("sudoAlready")+'</div>'+
         '<details class="sudo-details" style="margin-top:8px"><summary>'+t("sudoRecheck")+' / '+t("copy")+'</summary>'+sudoBlock+'</details>';
@@ -1787,6 +1885,17 @@ async function addPlugin(btn){
   if(d&&d.ok){toast(t("addDone"));$("newpkg").value="";loadPlugins()}
   else{let m=t("addFail")+": "+((d&&d.err)||t("opFail"));if(d&&d.hint)m+="\\n💡 "+d.hint;toast(m,1)}
 }
+async function relayOAuthCallback(btn){
+  const inp=$("oauthRelayInput"),msg=$("oauthRelayMsg");
+  const url=(inp&&inp.value||"").trim();
+  if(!url){toast(t("oauthRelayEmpty"),1);return}
+  if(btn)btn.disabled=true;
+  if(msg){msg.style.color="var(--text-3)";msg.textContent=t("loading");}
+  const d=await api("/api/plugins/oauth-relay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url})});
+  if(btn)btn.disabled=false;
+  if(d&&d.ok){toast(t("oauthRelayDone"));if(msg){msg.style.color="var(--ok)";msg.textContent=t("oauthRelayDone");}if(inp)inp.value="";}
+  else{const err=(d&&d.err)||t("opFail");toast(err,1);if(msg){msg.style.color="var(--err)";msg.textContent=err;}}
+}
 // ---- 服务控制 (issue #10) ----
 async function restartDsh(btn){
   const ok=await modalConfirm({
@@ -1986,7 +2095,14 @@ const server = http.createServer(async (req, res) => {
       } catch {}
       return send(200, JSON.stringify({ ok: true, text, dates }));
     }
-    if (u.pathname === "/api/dsh/restart" && req.method === "POST") { restartDsh(); return send(200, JSON.stringify({ ok: true, msg: "restart dispatched" })); }
+    if (u.pathname === "/api/dsh/restart" && req.method === "POST") {
+      const r = restartDsh();
+      return send(r.status === 409 ? 409 : 200, JSON.stringify(r));
+    }
+    if (u.pathname === "/api/plugins/oauth-relay" && req.method === "POST") {
+      const { url } = await readBody(req);
+      return send(200, JSON.stringify(await relayLoopbackOAuth(url)));
+    }
     if (u.pathname === "/api/dashboard/restart" && req.method === "POST") {
       // 面板热更新后重载自身: 返回后约 1.2s 旧进程退出, 新进程接管 28001
       restartDashboard();
@@ -2160,4 +2276,34 @@ server.listen(Number(DASH_PORT), "0.0.0.0", () => {
   } catch {}
   console.log(`[${new Date().toISOString()}] dashboard: 管理面板已启动 http://0.0.0.0:${DASH_PORT}/ (DATA_DIR=${DATA_DIR})`);
 });
+
+// ---- 宿主机控制 Unix Socket (issue #21): 接收 dsh web 扩展转发的应用中心停启请求 ----
+const HOST_SHELL_SOCK = process.env.FNOS_CONTROL_SOCK || path.join(DATA_DIR, "host-shell.sock");
+try { fs.unlinkSync(HOST_SHELL_SOCK); } catch {}
+const controlServer = http.createServer((req, res) => {
+  const u = new URL(req.url || "/", "http://unix");
+  const send = (code, obj) => {
+    const body = JSON.stringify(obj);
+    res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(body) });
+    res.end(body);
+  };
+  if (u.pathname === "/restart" && req.method === "POST") {
+    req.resume();
+    const r = runAppCenterRestart({ requireAuthorized: true, source: "dsh-market" });
+    return send(r.status || (r.ok ? 202 : 500), r);
+  }
+  if (u.pathname === "/health" && req.method === "GET") {
+    return send(200, { ok: true, busy: lifecycleRestartBusy });
+  }
+  return send(404, { ok: false, error: "not found" });
+});
+controlServer.on("error", err => console.error(`[${new Date().toISOString()}] dashboard: host-shell.sock error ${err.message}`));
+controlServer.listen(HOST_SHELL_SOCK, () => {
+  try { fs.chmodSync(HOST_SHELL_SOCK, 0o600); } catch {}
+  console.log(`[${new Date().toISOString()}] dashboard: host-shell 控制 socket 就绪 ${HOST_SHELL_SOCK}`);
+});
+const cleanupControlSock = () => { try { fs.unlinkSync(HOST_SHELL_SOCK); } catch {} };
+process.on("exit", cleanupControlSock);
+process.on("SIGINT", () => { cleanupControlSock(); process.exit(0); });
+process.on("SIGTERM", () => { cleanupControlSock(); process.exit(0); });
 process.on("uncaughtException", e => console.error(`[${new Date().toISOString()}] dashboard: uncaught ${e.message}`));

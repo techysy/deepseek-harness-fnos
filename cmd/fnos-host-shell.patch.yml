@@ -1,0 +1,4 @@
+- insert:
+    - id: fnos-host-shell
+      name: ./fnos-host-shell.mjs
+      config: {}
