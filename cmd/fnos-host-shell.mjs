@@ -341,6 +341,20 @@ export function apply(ctx) {
     },
   })
 
+  // dsh 0.3.0+ 将浏览器鉴权拆为 dsh-host-authentication-token + connection.authentication:
+  // 在已有 token provider 之后注册兜底 provider（仅在未命中 cookie 时返回 browserPeer），
+  // 确保信任围栏内的飞牛桌面静态入口 (/app/dsh/ 或 :28000) 仍免 401；0.2.x 无此服务时自动跳过。
+  ctx.inject(['connection.authentication'], (authCtx) => {
+    const authSvc = authCtx['connection.authentication']
+    if (authSvc && typeof authSvc.register === 'function') {
+      authSvc.register({
+        authenticate() {
+          return authCtx.connection?.browserPeer
+        },
+      })
+    }
+  })
+
   ctx.effect(() => () => {
     unregOAuth()
     unregRestart()

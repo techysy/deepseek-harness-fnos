@@ -476,6 +476,8 @@ if new4 in s or new4b in s:
     print("browser-auth: token auth off (trust fence only); launch-token URLs still redirect to clean /")
 elif old4 in s or old4b in s:
     print("WARNING: browser-auth patch did not apply — desktop entry will 401 until token URL visited")
+else:
+    print("browser-auth: handled via fnos-host-shell connection.authentication fallback (>=0.3.0)")
 PATCHPY
 2>&1)
         # python3 不可用/失败时用 node 兜底 (dsh 硬依赖 nodejs_v24, 必存在);

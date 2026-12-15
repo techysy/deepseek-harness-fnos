@@ -1,5 +1,34 @@
 # CHANGELOG
 
+## 🚀 0.3.0-rc.2 (2026-12-15)
+
+> 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.2**（跨过 `0.3.0-rc.1`），版本号对齐上游；同步集成 #20/#21/#22/#23 本地修复。
+
+### 上游更新（0.2.2-rc.5 → 0.3.0-rc.2，完整见 [上游 Release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)）
+
+- **代码审阅 / MCP 连接器 / 远程配对**：新增代码审阅页面、MCP 与 CLI 官方连接器管理、Web 远程连接设置与配对管理
+- **会话与协同增强**：新增会话状态面板、已读/未读状态、导入 DeepSeek 对话、云端语音输入、语音朗读、时间线/侧栏对话/IM（QQ/Telegram/飞书/Lark）等实验性插件
+- **0.3.0-rc.2 修复**：支持在插件页开启 Computer Use、修复旧版 profile 弃用 `agents` 配置启动失败、新增 `cua-mcp` 模板
+
+### 本地补丁与 0.3.0 适配
+
+- **浏览器桌面免 401 适配 0.3.0 模块化认证**：上游 0.3.0 将 token 鉴权拆至 `@deepseek-ai/dsh-host-authentication-token` + `connection.authentication`。随包 `--patch` 扩展 `cmd/fnos-host-shell.mjs` 在 `connection.authentication` 上注册兜底 provider（仅当 cookie 未命中时放行 `browserPeer`，仍受 Host/Origin 信任围栏 403 保护），取代对旧 `isAuthenticated` 源码字符串的脆弱替换
+- **构建/运行时补丁锚点预验证（0.3.0-rc.2 包已实测核对）**：
+  - `dsh-client-connection`：原生支持 `this.trustedHosts`，fence 补丁自动跳过
+  - `dsh-attachment-local`：`ensureDurableDirectory(home, parse(home).root)` 锚点命中
+  - `dsh-host-webserver`：`isWildcardAddress(parsed)`、`tapIndex`、`register` 锚点命中
+  - `dsh-client-ui-settings`：`SettingsDescribeMirror` 锚点命中
+  - `dsh-web-frontend`：`dist/index.html` `<head>` 锚点命中
+
+### 功能与修复（#20 / #21 / #22 / #23）
+
+- **插件市场一键重启联动飞牛应用中心（#21）**：`cmd/main` 以 `--patch` 挂载 `cmd/fnos-host-shell.patch.yml`，向 DSH 页面注入 `window.__dshHostShell.restart` 及同源接口 `/plugins/fnos-host-shell/restart`（经 `connection.admit()` 校验准入）；经 `host-shell.sock` Unix socket 委托独立面板执行 `appcenter-cli stop/start dsh`，并与面板重启共享单飞锁，完成重启后自动刷新页面，保持 `dsh.pid` 与桌面图标同步
+- **Agents Anywhere 插件权限与 OAuth 回调转发（#23）**：
+  - `install_callback` / `upgrade_callback` / `hot_apply`（root 权限）幂等创建 `/home/dsh`（属主 `dsh:dsh`）并把 `/home/dsh/.agents-anywhere` 软链至 `${DATA_DIR}/.agents-anywhere`（700），解决依赖 `os.userInfo().homedir` 的 `EACCES` 问题且不占系统盘
+  - 新增仅限本机 `127.0.0.1`/`localhost` `/oauth/callback` 的转发助手（DSH 页面自动浮窗 + 28001 插件页折叠入口），解决 NAS 远程使用外部浏览器授权后回跳 `127.0.0.1` 无法连通问题
+- **sudo 授权检测与面板折叠修复（#20）**：修复 `loadSet()` 中 `st.install||st.hot||!st.authorized` 永真导致已授权仍显示引导卡片的 bug；`sudoAuthStatus()` 补充校验 `appcenter-cli stop/start dsh`；`sudoHintFor()` 跟随 `CMD_MAIN` 并转义路径空格；`start_dashboard()` 在 root 下自动降权为应用用户
+- **pnpm store 兼容 pnpm 10/11/12（#22 补全）**：`dashboard.js` 与 `cmd/main` 均剥离 `storeDir` 引号与 `/v\d+` 后缀并同步导出 `pnpm_config_store_dir`，兼容 pnpm 11/12 及插件市场内安装场景
+
 ## 🚀 0.2.2-rc.5.1 (2026-12-10)
 
 > 上游 `@deepseek-ai/dsh` 仍为 **0.2.2-rc.5**（无新 rc），本版为本地修复重发布；版本号按构建段规则递增，避免 fnOS 对同版本/rc 号静默跳过。
