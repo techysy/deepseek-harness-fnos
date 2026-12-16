@@ -1,8 +1,8 @@
 appname               = dsh
-version               = 0.3.0-rc.2
+version               = 0.3.0-rc.2.1
 display_name          = DeepSeek Harness
 desc                  = DeepSeek Harness 自托管版 — 基于 @deepseek-ai/dsh v0.3.0-rc.2，离线打包，局域网直连 NAS_IP:28000，管理面板 :28001
-changelog             = v0.3.0-rc.2: 升级上游 @deepseek-ai/dsh 0.3.0-rc.2；适配 0.3.0 浏览器认证服务；修复插件市场应用中心重启(#21)、Agents Anywhere 权限与 OAuth 转发(#23)、sudo 授权检测(#20)、pnpm store 对齐(#22)
+changelog             = v0.3.0-rc.2.1: 修复 /app/dsh/ 统一网关入口下会话管理与提示词建议插件请求丢失前缀返回 404 的问题(#24)
 platform              = x86
 source                = thirdparty
 maintainer            = deepseek-ai

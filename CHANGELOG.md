@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 🚀 0.3.0-rc.2.1 (2026-12-16)
+
+> 上游 `@deepseek-ai/dsh` 仍为 **0.3.0-rc.2**（无新 rc），本版为本地修复重发布；版本号按构建段规则递增，确保 fnOS 可正常识别覆盖升级。
+
+### 修复
+
+- **统一网关 `/app/dsh/` 入口下会话管理与提示词建议请求丢失前缀（#24）**：扩展 `cmd/proxy.py` `_rewrite_html()` 注入的 `fetch` / `XMLHttpRequest` 路径垫片，按剥除查询串与锚点后的路径匹配 `/archived-sessions`、`/archived-sessions/*`、`/api/suggest-prompt` 与 `/api/suggest-prompt/generate`，在保留 `/plugins/*` 规则的同时补全 `/app/dsh` 网关前缀；不整体重写 `/api/`（避免误改飞牛系统接口），直连 `:28000` 与已带前缀/外部 URL 行为不变
+
 ## 🚀 0.3.0-rc.2 (2026-12-15)
 
 > 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.2**（跨过 `0.3.0-rc.1`），版本号对齐上游；同步集成 #20/#21/#22/#23 本地修复。
