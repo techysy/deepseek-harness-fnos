@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## 🚀 0.3.0-rc.4 (2026-12-20)
+
+> 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.4**（跨过 `0.3.0-rc.3`），版本号对齐上游；本地补丁与 0.3.0 适配无需改动，全部沿用。
+
+### 上游更新（0.3.0-rc.2 → 0.3.0-rc.4，完整见上游 Release：[rc.3](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3) · [rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)）
+
+- **自动电脑操作（CUA）默认启用**：默认启用 CUA 插件，并优化智能体和用户引导提醒；投屏预览显示虚拟指针，呈现智能体操作移动轨迹和点击位置
+- **聊天模式修复**：修复聊天模式在启用插件时会额外带入非预期工具的问题
+- **CUA 修复（macOS / Windows）**：修复 macOS 窗口截图可能选中虚拟指针或流光提示面板；修复 Windows 上操作失败或取消时按键与鼠标按钮未完全释放、把 UWP 临时窗口当作可操作窗口、缩放截图误报尺寸失败
+- **Bash 工具参数兼容性**：执行时支持省略 `description` 参数直接运行命令
+
+### 构建与补丁核对（0.3.0-rc.4 包已实测核对）
+
+- 依赖树与 0.3.0-rc.2 结构一致：顶层包 721 个，无新增、无移除，仅 dsh 全家桶升至 0.3.0-rc.4，`cordis` 4.2.0 → 4.2.1、`cosmokit` 1.10.0 → 1.10.1、`schemastery` 3.20.0 → 3.20.1 及 AWS SDK / Babel 运行时小版本升级；引擎要求仍为 `node ^24.22.3 || >=26.13.1`
+- 本地补丁锚点在 rc.4 上全部命中，无需改动：`dsh-web-frontend` `<head>`、`dsh-host-webserver` `isWildcardAddress(parsed)`、`dsh-attachment-local` `ensureDurableDirectory(home, parse(home).root)`、`dsh-client-ui-settings` `SettingsDescribeMirror`、`dsh-client-connection` 的 `connection.authentication` 注册表与 `browserPeer`、`dsh-host-authentication-token` 经 `authentication.register` 注册
+- `dsh web --trusted-host <authority...>` 参数与 0.3.0-rc.2 一致，`cmd/main` 拼装 `--trusted-host` 的逻辑不变
+
 ## 🚀 0.3.0-rc.2.1 (2026-12-16)
 
 > 上游 `@deepseek-ai/dsh` 仍为 **0.3.0-rc.2**（无新 rc），本版为本地修复重发布；版本号按构建段规则递增，确保 fnOS 可正常识别覆盖升级。

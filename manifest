@@ -1,8 +1,8 @@
 appname               = dsh
-version               = 0.3.0-rc.2.1
+version               = 0.3.0-rc.4
 display_name          = DeepSeek Harness
-desc                  = DeepSeek Harness 自托管版 — 基于 @deepseek-ai/dsh v0.3.0-rc.2，离线打包，局域网直连 NAS_IP:28000，管理面板 :28001
-changelog             = v0.3.0-rc.2.1: 修复 /app/dsh/ 统一网关入口下会话管理与提示词建议插件请求丢失前缀返回 404 的问题(#24)
+desc                  = DeepSeek Harness 自托管版 — 基于 @deepseek-ai/dsh v0.3.0-rc.4，离线打包，局域网直连 NAS_IP:28000，管理面板 :28001
+changelog             = v0.3.0-rc.4: 升级上游 @deepseek-ai/dsh 0.3.0-rc.4(CUA 默认启用、Bash 工具参数兼容性优化)
 platform              = x86
 source                = thirdparty
 maintainer            = deepseek-ai
