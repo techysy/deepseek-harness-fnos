@@ -267,6 +267,26 @@ document.addEventListener("click",function(e){
 })();`
 }
 
+function admitPluginRequest(ctx, req, res, peer) {
+  if (typeof ctx.connection?.isTrustedRequest === 'function' && !ctx.connection.isTrustedRequest(req)) {
+    sendJson(res, 403, { ok: false, error: 'forbidden' })
+    return false
+  }
+  // 0.3.0+ 中 webServer.register 已先经过 authorize() 并传入 peer；
+  // 避免再次调用 connection.admit(req) 触发未注入 connection.authentication 的 Cordis 异常。
+  if (!peer && typeof ctx.connection?.admit === 'function') {
+    const admission = ctx.connection.admit(req)
+    if ('rejection' in admission) {
+      sendJson(res, admission.rejection, {
+        ok: false,
+        error: admission.rejection === 403 ? 'forbidden' : 'unauthorized',
+      })
+      return false
+    }
+  }
+  return true
+}
+
 export function apply(ctx) {
   const clientScript = buildClientScript()
 
@@ -281,19 +301,12 @@ export function apply(ctx) {
   const unregRestart = ctx.webServer.register({
     kind: 'exact',
     path: HOST_RESTART_PATH,
-    handler: async (req, res) => {
+    handler: async (req, res, peer) => {
       if (req.method !== 'POST') {
         sendJson(res, 405, { ok: false, error: 'method not allowed' })
         return
       }
-      const admission = ctx.connection.admit(req)
-      if ('rejection' in admission) {
-        sendJson(res, admission.rejection, {
-          ok: false,
-          error: admission.rejection === 403 ? 'forbidden' : 'unauthorized',
-        })
-        return
-      }
+      if (!admitPluginRequest(ctx, req, res, peer)) return
       try { await readBody(req, 4096) } catch {}
       const sock = resolveControlSocket()
       if (!sock) {
@@ -315,19 +328,12 @@ export function apply(ctx) {
   const unregOAuth = ctx.webServer.register({
     kind: 'exact',
     path: OAUTH_RELAY_PATH,
-    handler: async (req, res) => {
+    handler: async (req, res, peer) => {
       if (req.method !== 'POST') {
         sendJson(res, 405, { ok: false, error: 'method not allowed' })
         return
       }
-      const admission = ctx.connection.admit(req)
-      if ('rejection' in admission) {
-        sendJson(res, admission.rejection, {
-          ok: false,
-          error: admission.rejection === 403 ? 'forbidden' : 'unauthorized',
-        })
-        return
-      }
+      if (!admitPluginRequest(ctx, req, res, peer)) return
       let payload = {}
       try {
         const raw = await readBody(req, 16384)

@@ -1,8 +1,12 @@
 # CHANGELOG
 
-## 🚀 0.3.0-rc.4 (2026-12-20)
+## 🚀 0.3.0-rc.4 (2026-12-21)
 
-> 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.4**（跨过 `0.3.0-rc.3`），版本号对齐上游；本地补丁与 0.3.0 适配无需改动，全部沿用。
+> 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.4**（跨过 `0.3.0-rc.3`），版本号对齐上游；修复 `fnos-host-shell` 在 0.3.0 模块化认证下的宿主重启与 OAuth 回环转发 400 异常。
+
+### 修复
+
+- **宿主重启与 OAuth 回环转发接口（`cmd/fnos-host-shell.mjs`）**：`webServer.register` 路由改用前置 `authorize()` 传入的 `peer` 与 `ctx.connection.isTrustedRequest(req)`，避免在未注入 `connection.authentication` 的上下文中重复调用 `ctx.connection.admit(req)` 触发 Cordis 异常导致 `/plugins/fnos-host-shell/restart` 与 `/plugins/fnos-host-shell/oauth-relay` 返回空体 `400`（同时保留 `!peer` 时对 0.2.x 的兼容回退）
 
 ### 上游更新（0.3.0-rc.2 → 0.3.0-rc.4，完整见上游 Release：[rc.3](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3) · [rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)）
 
