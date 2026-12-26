@@ -1,5 +1,30 @@
 # CHANGELOG
 
+## 🚀 0.3.0-rc.5 (2026-12-26)
+
+> 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.5**，版本号对齐上游；同时合入 12-21 留下的一批本地加固（网关代理流式透传、日志轮转、env.conf 自定义环境变量、插件不兼容提示）与自动化烟雾测试。
+
+### 上游更新（0.3.0-rc.4 → 0.3.0-rc.5，完整见上游 Release：[rc.5](https://github.com/deepseek-ai/DeepSeek​-Harness/releases/tag/dsh-v0.3.0-rc.5)）
+
+- **pwsh 工具参数兼容性**：执行时支持省略 `description` 参数直接运行命令；优化前台命令超时转入后台时的状态显示
+
+### 本地加固（合入本次版本）
+
+- **统一网关代理（`cmd/proxy.py`）**：非 HTML 响应改为分块流式透传，兼容 SSE（`text/event-stream`）与大文件下载；强制 `Accept-Encoding: identity` 防止 gzip 导致 HTML 垫片漏注；访问无尾斜杠 `/app/dsh` 时 302 补斜杠；垫片兼容 `Request` 对象，并支持数据区 `gateway_prefixes.conf` 追加自定义前缀；客户端中途断开不再刷屏 `proxy.log`
+- **日志轮转（`cmd/main`）**：`app.log` / `dsh.log` / `proxy.log` / `dashboard.log` 超过 10MB 时轮转保留 2 份（`.1` / `.2`），防长期运行撑爆 `@appdata`
+- **自定义环境变量 `env.conf`（`cmd/main`）**：数据区 `dsh_home/env.conf` 每行 `KEY=VALUE`（`#` 注释），启动时安全解析（不执行 `eval`/`source`）并注入 dsh 进程，屏蔽 `PATH`/`LD_PRELOAD`/`DSH_HOME` 等受保护键
+- **面板插件不兼容提示（`cmd/dashboard.js`）**：从 `dsh.log` 识别上游 `Plugin <name>@<ver> is incompatible with dsh <ver>` 日志，对当前版本命中时在插件卡片打「日志提示不兼容」红色徽章
+- **在线安装版本对齐（`cmd/install_callback` / `cmd/upgrade_callback`）**：离线包缺失时的在线 `npm install` 改为读取随包 `package.json` 里声明的 dsh 版本，而非写死的 `^0.1.0-rc.6`
+- **ARM 构建 Node 对齐（`scripts/build-arm-node-modules.sh`）**：默认 `NODE_FULL` 升至 `v24.24.0`，对齐 dsh 0.3.0+ `engines.node` 与 fnOS `nodejs_v24`
+- **自动化烟雾测试（`scripts/smoke-test.mjs` + CI）**：构建前校验 manifest 字段、`dashboard.js` 内联脚本、`fnos-host-shell.mjs` 语法、`proxy.py` 重写逻辑；runner Node ≥ 24 时真实启动 dsh 校验页面注入、宿主接口与信任围栏
+- **文档（`README.md`）**：版本示例更新至 `0.3.0-rc.4`，安全机制表补充 `0.3.0+` 模块化认证说明与第三方插件在 fnOS 上的兼容说明
+
+### 构建与补丁核对（0.3.0-rc.5 包已实测核对）
+
+- 依赖树与 0.3.0-rc.4 结构一致：顶层包 738 个，无新增、无移除，388 个包版本变化（dsh 全家桶 0.3.0-rc.5 及 AWS SDK 等小版本升级）；引擎要求仍为 `node ^24.22.3 || >=26.13.1`
+- 本地补丁锚点在 rc.5 上全部命中，无需改动：`dsh-web-frontend` `<head>`、`dsh-host-webserver` `isWildcardAddress(parsed)`、`dsh-attachment-local` `ensureDurableDirectory(home, parse(home).root)`、`dsh-client-ui-settings` `SettingsDescribeMirror`、`dsh-client-connection` 的 `connection.authentication` 注册表与 `isTrustedRequest`、`dsh-host-authentication-token` 经 `authentication.register` 注册
+- Node 24 下 `scripts/smoke-test.mjs --dsh-root` 实测通过：dsh web 启动、`GET /` 注入、`fnos-host-shell` 路由与 Host/Origin 信任围栏均正常
+
 ## 🚀 0.3.0-rc.4 (2026-12-21)
 
 > 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.4**（跨过 `0.3.0-rc.3`），版本号对齐上游；修复 `fnos-host-shell` 在 0.3.0 模块化认证下的宿主重启与 OAuth 回环转发 400 异常。
