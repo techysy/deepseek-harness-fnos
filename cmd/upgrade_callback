@@ -50,7 +50,9 @@ if [ ! -f "${DSH_OFFLINE}" ]; then
         # npm 缓存目录: 部分用户 HOME 不存在 (如 /home/admin), 改到数据区
         mkdir -p "${DATA_DIR}/.npm" 2>/dev/null
         export HOME="${DATA_DIR}"
-        ( cd "${APP_DIR}/server" && npm install @deepseek-ai/dsh@^0.1.0-rc.6 >> "${LOG}" 2>&1 )
+        DSH_SPEC="$(node -e 'try{console.log(require(process.argv[1]).dependencies["@deepseek-ai/dsh"]||"")}catch{}' "${APP_DIR}/server/package.json" 2>/dev/null || true)"
+        [ -z "${DSH_SPEC}" ] && DSH_SPEC="latest"
+        ( cd "${APP_DIR}/server" && npm install "@deepseek-ai/dsh@${DSH_SPEC}" >> "${LOG}" 2>&1 )
         echo "[$(date '+%F %T')] online npm install exit=$? (node dir: ${NODE_DIR}, jobs=1, heap=512M)" >> "${LOG}"
     else
         echo "[$(date '+%F %T')] ERROR: nodejs_v24 not found; cannot install dsh online" >> "${LOG}"

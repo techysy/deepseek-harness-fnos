@@ -30,7 +30,7 @@
 | ARM | `dsh-<版本>-iframe-arm.fpk` | **推荐**：fnOS 桌面窗口内打开 |
 | ARM | `dsh-<版本>-arm.fpk` | 桌面图标在浏览器新标签页打开 |
 
-> 版本号**严格对齐上游** `@deepseek-ai/dsh` 发行版（如 `0.2.2-rc.1`），本地修复不单独抬版本号。
+> 版本号**严格对齐上游** `@deepseek-ai/dsh` 发行版（如 `0.3.0-rc.4`），本地修复按构建段递增（如 `0.3.0-rc.2.1`）。
 > 全部为**离线包**（内置对应架构的 `node_modules`），安装时无需联网拉取 dsh；单个 fpk 约 120 MB。0.1.7 起 fpk 超过 Gitee 附件 100 MB 上限，**安装包只在 GitHub Release 提供**。
 > 依赖应用：安装时 fnOS 自动安装 **nodejs_v24** 与 **bunjs**（manifest `install_dep_apps`）。manifest 未声明最低 fnOS / 应用中心版本。
 > ARM 版在 `manylinux_2_28` 容器中编译原生模块，要求系统 glibc ≥ 2.28（fnOS ARM 设备为 Debian 12 / glibc 2.36）。
@@ -110,16 +110,25 @@
 
 > 统一网关细节与打通过程见 [docs/dsh-access-and-gateway.md](docs/dsh-access-and-gateway.md)。远程场景推荐网关入口；28000 直连入口保留。
 
-**安全机制**（0.2.0-rc.2 现状，补丁均为幂等，每次启动 / 安装时自动检查）：
+**安全机制**（`0.3.0+` 现状，补丁均为幂等，每次启动 / 安装时自动检查）：
 
 | 机制 | 实现 | 说明 |
 | --- | --- | --- |
-| 0.0.0.0 绑定 | `cmd/main` 写 `dsh_home/profiles/web/cordis.patch.yml` | 覆盖 webserver 的 host / port |
-| 信任围栏 | `cmd/main` 以单个 `--trusted-host` 传入全部信任值 | 该参数是 variadic，重复写 flag 只保留最后一个 |
-| 桌面免 401 | `cmd/main` 内联补丁 `dsh-client-connection` 的 `isAuthenticated`（python3 不可用时用 node 兜底） | 结果写入 `app.log`；**请勿把 28000 / 28001 暴露到不受信任的网络** |
+| 0.0.0.0 绑定 | `cmd/main` 写 `dsh_home/profiles/web/cordis.patch.yml` 并放宽 `dsh-host-webserver` wildcard 校验 | 覆盖 webserver 的 host / port |
+| 信任围栏 | `cmd/main` 以单个 `--trusted-host` 传入全部信任值（自动去重） | 该参数是 variadic，重复写 flag 只保留最后一个 |
+| 桌面免 401 | `0.3.0+` 通过 `cmd/fnos-host-shell.mjs` 在 `connection.authentication` 上注册兜底 provider（仅未命中 cookie 时放行 `browserPeer`） | 仍受 Host/Origin 信任围栏 403 保护；**请勿把 28000 / 28001 暴露到不受信任的网络** |
 | 附件权限隔离 | `cmd/main` 内联补丁 `dsh-attachment-local` 的 `ensureDurableHome`（issue #9） | 限制 durability 同步在 dsh_home 内部，防止越界访问 `@appshare` 报 EACCES |
-| 特权 API 放行 | 同上 | 上游 0.1.2 起已原生修复，补丁自动跳过 |
-| 设置页 host 模式 | 构建期 `cmd/patch_settings_memory.py`，安装 / 升级时再补一次 | 非回环访问读写服务端配置 |
+| 宿主重启与 OAuth 转发 | `cmd/fnos-host-shell.mjs` 注册 `/plugins/fnos-host-shell/restart` 与 `/oauth-relay` | 路由直接复用前置 `authorize()` 传入的 `peer` 与 `isTrustedRequest()` 校验，适配 `0.3.0` 模块化认证 |
+| 设置页 host 模式 | 构建期 `cmd/patch_settings_memory.py`，安装 / 升级时再补一次 | `0.2.1+` 上游已原生支持，脚本自动写标记通过校验 |
+
+### 常用第三方插件在 fnOS（无桌面端）的兼容说明
+
+| 插件 | 入口 / 用法 | 注意事项 |
+| --- | --- | --- |
+| `dsh-connect-workbuddy` | 设置 → WorkBuddy →「账号」tab 点**「扫码登录」**（国内版）/ **「网页登录」**（国际版），或**「导出 / 导入账号」**导入 JSON | NAS 无 WorkBuddy 桌面端，请关闭「SDK」tab 里的**「启用真实设备 SDK」**（虚拟值档不会发送该 token，关掉即可消除 `linux-x64` 缺失报错）；自定义域名直连报 `host-not-trusted` 时需在插件自身的 `trustedHosts` 中补充该域名 |
+| `agents-anywhere` | 生命周期脚本自动创建 `/home/dsh/.agents-anywhere` 软链到数据区（mode 700） | 外部浏览器授权若跳转到 `http://127.0.0.1:.../oauth/callback` 无法连接，复制地址栏 URL 粘贴进自动弹出的「fnOS OAuth 回调转发助手」或 28001 面板「插件」页转发入口 |
+| `dsh-sessions-manager` / `@studyzy/dsh-suggest-prompt` | 走统一网关 `/app/dsh/` 或直连 `:28000` 均可 | `cmd/proxy.py` 已内置 `/plugins/`、`/archived-sessions`、`/api/suggest-prompt` 前缀垫片并兼容 `Request` 对象；其他插件若需额外前缀，可在数据区 `gateway_prefixes.conf` 每行添加一个路径前缀（如 `/my-plugin/`） |
+| 自定义插件环境变量 | 数据区 `dsh_home/env.conf`（每行 `KEY=VALUE`，`#` 注释） | `cmd/main` 启动时安全解析（不执行 `eval`/`source`）并注入 `dsh web` 进程 |
 
 > 📖 围栏与回环限制详解：[docs/dsh-loopback-restriction.md](docs/dsh-loopback-restriction.md)
 

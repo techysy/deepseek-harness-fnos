@@ -126,6 +126,17 @@ jobs:
       - name: 校验面板内联脚本语法
         run: node scripts/verify-inline-js.js cmd/dashboard.js
 
+      # ── 自动化烟雾测试 (静态校验 + 若 runner Node >= 24 则真启动 dsh 实测) ──
+      - name: 运行自动化烟雾测试
+        run: |
+          NODE_MAJ="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+          if [ "${NODE_MAJ}" -ge 24 ]; then
+            node scripts/smoke-test.mjs --dsh-root app/server/node_modules/@deepseek-ai
+          else
+            echo "INFO: runner Node ${NODE_MAJ} < 24，执行静态与 proxy.py 单元测试"
+            node scripts/smoke-test.mjs
+          fi
+
       # ── 下载 fnpack ───────────────────────────────────────────────────
       - name: 下载 fnpack (飞牛官方打包工具)
         env:

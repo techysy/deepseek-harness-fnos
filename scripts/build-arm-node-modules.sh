@@ -23,7 +23,7 @@ set -euo pipefail
 
 # 目标 Node 大版本 (dsh 依赖 Node 24)
 NODE_MAJOR="${NODE_MAJOR:-24}"
-NODE_FULL="${NODE_FULL:-v24.19.0}"          # 精确版本, 见 nodejs.org/dist/
+NODE_FULL="${NODE_FULL:-v24.24.0}"          # 精确版本, 对齐 dsh 0.3.0+ engines.node 与 fnOS nodejs_v24
 MANYLINUX_IMAGE="quay.io/pypa/manylinux_2_28_aarch64"
 # 最小目标 glibc (manylinux_2_28 = glibc 2.28)
 GLIBC_MIN="${GLIBC_MIN:-2.28}"

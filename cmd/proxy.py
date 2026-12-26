@@ -12,17 +12,28 @@
 (它检查 Host 防 DNS rebinding; 只信任回环地址和 --trusted-host).
 """
 import http.client
+import json
 import os
 import re
 import socket
 import socketserver
 import struct
+import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DSH_PORT = int(os.environ.get("DSH_PORT", "28000"))
 SOCK_PATH = os.environ.get("SOCK_PATH", "/tmp/dsh_app.sock")
 BACKEND = ("127.0.0.1", DSH_PORT)
+
+
+def _log(msg: str):
+    try:
+        sys.stderr.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] proxy: {msg}\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
 
 # WebSocket 帧编解码 (stdlib 手写, 反向代理用 - 透传)
 def _ws_encode(data, opcode=0x1):
@@ -91,7 +102,36 @@ def _relay(sock_a, sock_b):
 
 
 # 统一网关前缀 (fnOS 以 /app/dsh 暴露, 需重写 HTML 里的绝对资源路径, 否则浏览器请求 /assets 丢前缀 404 → 空白页)
-GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "/app/dsh")
+GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "/app/dsh").rstrip("/") or "/app/dsh"
+
+
+def _load_extra_shim_prefixes():
+    """读取用户扩展的绝对路径前缀 (环境变量或 DATA_DIR/gateway_prefixes.conf)."""
+    items = []
+    env_raw = os.environ.get("GATEWAY_EXTRA_PREFIXES", "")
+    if env_raw:
+        items.extend(re.split(r"[\s,]+", env_raw.strip()))
+    data_dir = os.environ.get("DATA_DIR", "")
+    conf_path = os.path.join(data_dir, "gateway_prefixes.conf") if data_dir else ""
+    if conf_path and os.path.isfile(conf_path):
+        try:
+            with open(conf_path, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    items.append(line)
+        except Exception as e:
+            _log(f"WARN read {conf_path} failed: {e}")
+    out = []
+    for raw in items:
+        p = raw.strip()
+        if not p or not p.startswith("/") or p.startswith("//"):
+            continue
+        if p != "/" and p not in out:
+            out.append(p)
+    return out
+
 
 # 重写 HTML body: 把绝对资源路径 (/assets, /plugins, /manifest, /favicon) 加上统一网关前缀
 # 否则经 fnOS 统一网关 /app/dsh 访问时, 浏览器按绝对路径请求 /assets/... 丢失前缀 → 404 空白页
@@ -126,7 +166,8 @@ def _rewrite_html(data: bytes) -> bytes:
         'href="/favicon', f'href="{GATEWAY_PREFIX}/favicon'
     )
     # 注入 crypto.randomUUID polyfill (fnOS iframe 非安全上下文, 该 API 不可用)
-    if text.startswith("<!doctype html") and "crypto.randomUUID" not in text:
+    is_html_doc = text.lstrip().lower().startswith("<!doctype html")
+    if is_html_doc and "crypto.randomUUID" not in text:
         polyfill = (
             '<script>'
             'if(!crypto.randomUUID){'
@@ -137,20 +178,26 @@ def _rewrite_html(data: bytes) -> bytes:
         )
         text = text.replace("<head>", f"<head>{polyfill}", 1)
     # 注入 <base> 兜底 (相对路径)
-    if text.startswith("<!doctype html") and "<base" not in text:
+    if is_html_doc and "<base" not in text:
         text = text.replace(
             "<head>",
             f"<head><base href=\"{GATEWAY_PREFIX}/\">", 1
         )
     # 部分插件前端用绝对路径 fetch('/plugins/...' / '/archived-sessions/...' / '/api/suggest-prompt')
     # 发请求; 在 /app/dsh 子路径入口下浏览器会解析到 fnOS 站点根, 被 nginx 回成 HTML SPA (issue #19, #24).
-    # 把这几类已知插件路由补上网关前缀, 经本代理剥前缀后仍命中后端; 直连 :28000 与其他根接口不受影响.
+    # 把已知插件路由及用户扩展前缀 (gateway_prefixes.conf) 补上网关前缀; 同时兼容 Request 对象.
+    extra = _load_extra_shim_prefixes()
     shim = (
-        '<script>(function(){var P=' + repr(GATEWAY_PREFIX) + ';'
+        '<script>(function(){var P=' + json.dumps(GATEWAY_PREFIX) + ';var E=' + json.dumps(extra) + ';'
+        'function m(p){if(p.indexOf("/plugins/")===0||p.indexOf("/archived-sessions/")===0||p==="/archived-sessions"||p==="/api/suggest-prompt"||p==="/api/suggest-prompt/generate")return true;'
+        'for(var i=0;i<E.length;i++){var e=E[i];if(p===e||p.indexOf(e.charAt(e.length-1)==="/"?e:e+"/")===0)return true;}return false;}'
         'function f(u){if(typeof u!=="string"||u.charAt(0)!=="/"||u.charAt(1)==="/"||u===P||u.indexOf(P+"/")===0)return u;'
-        'var p=u.split(/[?#]/,1)[0];'
-        'return(p.indexOf("/plugins/")===0||p.indexOf("/archived-sessions/")===0||p==="/archived-sessions"||p==="/api/suggest-prompt"||p==="/api/suggest-prompt/generate")?P+u:u;}'
-        'var of=window.fetch;window.fetch=function(i,o){return of.call(this,typeof i==="string"?f(i):i,o);};'
+        'var p=u.split(/[?#]/,1)[0];return m(p)?P+u:u;}'
+        'var of=window.fetch;window.fetch=function(i,o){'
+        'if(typeof i==="string"){i=f(i);}'
+        'else if(i&&typeof Request!=="undefined"&&i instanceof Request){'
+        'try{var ru=new URL(i.url,location.href);if(ru.origin===location.origin){var np=f(ru.pathname+ru.search+ru.hash);if(np!==ru.pathname+ru.search+ru.hash){i=new Request(ru.origin+np,i);}}}catch(_e){}}'
+        'return of.call(this,i,o);};'
         'var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=f(u);return xo.apply(this,arguments);};'
         '})();</script>'
     )
@@ -163,10 +210,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _proxy(self):
         """把请求转发到后端 127.0.0.1:DSH_PORT."""
+        conn = None
         try:
             path = self.path
-            if path == GATEWAY_PREFIX:
-                path = "/"
+            raw_path, sep, query = path.partition("?")
+            # dsh 0.3.0+ 自带 <base href="./">, 访问无尾斜杠 /app/dsh 会导致相对资源解析到 /app/*
+            if raw_path == GATEWAY_PREFIX and self.command in ("GET", "HEAD"):
+                loc = GATEWAY_PREFIX + "/" + (sep + query if sep else "")
+                self.send_response(302)
+                self.send_header("Location", loc)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if raw_path == GATEWAY_PREFIX:
+                path = "/" + (sep + query if sep else "")
             elif path.startswith(GATEWAY_PREFIX + "/"):
                 path = path[len(GATEWAY_PREFIX):]
             # WebSocket 升级请求走原始 socket 直通: http.client 对 101 的处理
@@ -182,38 +239,82 @@ class Handler(BaseHTTPRequestHandler):
             length = self.headers.get("Content-Length")
             if length and length.isdigit():
                 body = self.rfile.read(int(length))
-            headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection")}
-            headers["Host"] = f"127.0.0.1:{DSH_PORT}"
+            headers = {}
             loopback = f"http://127.0.0.1:{DSH_PORT}"
-            for h in ("Origin", "Referer"):
-                v = headers.get(h)
-                if v:
-                    headers[h] = _rebase_origin(v, loopback)
+            for k, v in self.headers.items():
+                kl = k.lower()
+                if kl in ("host", "connection", "keep-alive", "proxy-connection", "accept-encoding"):
+                    continue
+                if kl in ("origin", "referer"):
+                    headers[k] = _rebase_origin(v, loopback)
+                else:
+                    headers[k] = v
+            headers["Host"] = f"127.0.0.1:{DSH_PORT}"
+            # 本机回环请求强制不压缩，防止 dsh 开启 gzip 后 _rewrite_html 解码失败漏注垫片
+            headers["Accept-Encoding"] = "identity"
             conn.request(self.command, path, body=body, headers=headers)
             resp = conn.getresponse()
+            ctype = resp.getheader("Content-Type", "").lower()
+            is_html = "text/html" in ctype
+            no_body = self.command == "HEAD" or resp.status in (204, 304) or (100 <= resp.status < 200)
             # 转发状态行 + 响应头
             self.send_response(resp.status)
+            backend_cl = None
             for k, v in resp.getheaders():
-                if k.lower() not in ("transfer-encoding", "connection", "content-length"):
-                    self.send_header(k, v)
-            # 常规响应: 转发 body
-            data = resp.read()
-            # 若是 HTML, 重写绝对资源路径 (加统一网关前缀), 避免空白页
-            ctype = resp.getheader("Content-Type", "").lower()
-            if "text/html" in ctype:
-                data = _rewrite_html(data)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-            conn.close()
+                kl = k.lower()
+                if kl == "content-length":
+                    backend_cl = v
+                    continue
+                if kl in ("transfer-encoding", "connection", "keep-alive"):
+                    continue
+                if kl == "location" and v == "/":
+                    self.send_header(k, GATEWAY_PREFIX + "/")
+                    continue
+                self.send_header(k, v)
+            if no_body:
+                self.end_headers()
+                return
+            if is_html:
+                data = _rewrite_html(resp.read())
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                if data:
+                    self.wfile.write(data)
+            else:
+                # 非 HTML 响应采用分块流式透传，兼容 SSE (text/event-stream) 与大文件下载
+                if backend_cl is not None:
+                    self.send_header("Content-Length", backend_cl)
+                else:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                self.end_headers()
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    if "text/event-stream" in ctype:
+                        self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            # 客户端在流式响应/SSE 期间主动断开，不视为后端故障，避免刷屏 proxy.log
+            self.close_connection = True
         except Exception as e:
+            _log(f"502 {self.command} {self.path}: {e}")
             try:
                 self.send_response(502)
                 self.send_header("Content-Type", "text/plain")
+                self.send_header("Connection", "close")
+                self.close_connection = True
                 self.end_headers()
                 self.wfile.write(str(e).encode())
             except Exception:
                 pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def _ws_proxy(self, path):
         """WebSocket 升级请求: 原始 socket 直通后端, 不经 http.client.
