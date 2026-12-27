@@ -203,6 +203,7 @@ async function main() {
   runCheck('node --check cmd/dashboard.js', process.execPath, ['--check', 'cmd/dashboard.js'])
   runCheck('verify-inline-js cmd/dashboard.js', process.execPath, ['scripts/verify-inline-js.js', 'cmd/dashboard.js'])
   runCheck('node --check cmd/fnos-dashboard-plugin.mjs', process.execPath, ['--check', 'cmd/fnos-dashboard-plugin.mjs'])
+  runCheck('node --check cmd/fnos-dashboard-client.js', process.execPath, ['--check', 'cmd/fnos-dashboard-client.js'])
 
   // 3. dashboard.js 作用域不兼容插件正则回归测试
   const dashSrc = fs.readFileSync(path.join(REPO, 'cmd', 'dashboard.js'), 'utf8')
