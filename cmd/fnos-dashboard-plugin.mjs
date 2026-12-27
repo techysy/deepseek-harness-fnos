@@ -23,7 +23,12 @@ function dashboardOrigin(hostHeader) {
   const host = String(hostHeader || '')
   const hostname = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '')
   const nasHost = process.env.FNOS_HOST || process.env.DSH_FNOS_HOST || ''
-  const targetHost = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) ? hostname : (nasHost || hostname)
+  // fnOS 统一网关会把 Host 改写成 127.0.0.1:DSH_PORT; 若直接沿用回环地址,
+  // 浏览器会把 iframe 指向自己 (手机/电脑) 的 127.0.0.1:28001 而拒绝连接。
+  // 因此回环或非 LAN IP 入口一律用 FNOS_HOST (NAS 的 LAN IP)。
+  const isLoopback = /^(127\.|localhost$|\[?::1\]?$)/i.test(hostname)
+  const isLanIp = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) && !isLoopback
+  const targetHost = isLanIp ? hostname : (nasHost || (isLoopback ? '' : hostname))
   if (!targetHost) return ''
   const colon = targetHost.includes(':') ? `[${targetHost}]` : targetHost
   return `http://${colon}:${DASH_PORT}`
