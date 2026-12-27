@@ -733,8 +733,11 @@ else if (s.includes(old)) {
     if [ -f "${CMD_DIR}/fnos-host-shell.patch.yml" ]; then
         HOST_PATCH_ARGS=(--patch "${CMD_DIR}/fnos-host-shell.patch.yml")
     fi
+    if [ -f "${CMD_DIR}/fnos-dashboard-plugin.patch.yml" ]; then
+        HOST_PATCH_ARGS+=(--patch "${CMD_DIR}/fnos-dashboard-plugin.patch.yml")
+    fi
     rotate_log "${DSH_LOG}"
-    DSH_FNOS_DATA_DIR="${DATA_DIR}" FNOS_CONTROL_SOCK="${DATA_DIR}/host-shell.sock" \
+    DSH_FNOS_DATA_DIR="${DATA_DIR}" FNOS_CONTROL_SOCK="${DATA_DIR}/host-shell.sock" FNOS_HOST="${FNOS_HOST:-}" \
     HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "${DSH_BIN}" ${DSH_ARGS:-} web "${HOST_PATCH_ARGS[@]}" --port "${DSH_PORT}" ${TRUSTED_HOST_ARGS} \
         >> "${DSH_LOG}" 2>&1 &
     echo $! > "${DSH_PID}"

@@ -1,0 +1,4 @@
+- insert:
+    - id: fnos-dashboard-plugin
+      name: ./fnos-dashboard-plugin.mjs
+      config: {}
