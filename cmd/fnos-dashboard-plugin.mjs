@@ -13,6 +13,7 @@ export const inject = ['webServer']
 
 const PLUGIN_PATH = '/plugins/fnos-dashboard'
 const DASH_PORT = Number(process.env.DASH_PORT) || 28001
+const DASH_VERSION_PATH = '/api/version'
 
 function dashboardOrigin(hostHeader) {
   // 经 fnOS 统一网关 /app/dsh 访问时 host 可能是 fnOS 站点域名, 而 28001 面板
@@ -38,8 +39,65 @@ function buildClientScript() {
 if(window.__fnosDashboardEntry)return;
 window.__fnosDashboardEntry=true;
 var PATH=${JSON.stringify(PLUGIN_PATH)};
+var VERSION=${JSON.stringify(DASH_VERSION_PATH)};
+var PORT=${DASH_PORT};
 function relative(p){return new URL(String(p||"").replace(/^\\/+/,""),document.baseURI).pathname;}
 function dashHref(){return relative(PATH);}
+function cmpVer(a,b){
+  var pa=String(a||"").replace(/^v/i,"").split(/[.+-]/),pb=String(b||"").replace(/^v/i,"").split(/[.+-]/);
+  var n=Math.max(pa.length,pb.length);
+  for(var i=0;i<n;i++){
+    var x=pa[i]||"",y=pb[i]||"",nx=parseInt(x,10),ny=parseInt(y,10);
+    if(!isNaN(nx)&&!isNaN(ny)){if(nx!==ny)return nx>ny?1:-1;}
+    else if(x!==y){var order=["alpha","beta","rc"];var ix=order.findIndex(function(k){return x.indexOf(k)>=0;}),iy=order.findIndex(function(k){return y.indexOf(k)>=0;});
+      if(ix>=0||iy>=0){if(ix!==iy)return (ix<0?1:iy<0?-1:ix>iy?1:-1);}
+      else return x>y?1:-1;}
+  }
+  return 0;
+}
+function isNewer(latest,cur){
+  if(!latest||!cur)return false;
+  if(latest===cur)return false;
+  return cmpVer(latest,cur)>0;
+}
+function showUpdateText(txt,title){
+  var el=entryBadge();if(!el)return;
+  var b=document.createElement("span");
+  b.style.cssText="display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;background:#ef4444;color:#fff;font:700 10px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;white-space:nowrap";
+  b.textContent=txt;
+  b.title=title;
+  el.appendChild(b);
+}
+function pollVersion(){
+  var base="";
+  try{base=new URL(dashHref(),location.href).origin;}catch(e){return;}
+  fetch(base+VERSION,{cache:"no-store"}).then(function(r){return r.ok?r.json():null;}).then(function(v){
+    if(!v)return;
+    var latest=null,label="",url="";
+    if(v.projectRelease&&v.projectRelease.tag){latest=v.projectRelease.tag.replace(/^v/,"");label=v.projectRelease.tag;url=v.projectRelease.url||"";}
+    else if(v.upstreamDsh){latest=v.upstreamDsh;label=v.upstreamTag||("v"+latest);url=v.upstreamUrl||"";}
+    var cur=v.fpk||v.dshInstalled||"";
+    var hasNew=isNewer(latest,cur);
+    var el=document.getElementById("fnos-dashboard-entry");
+    if(el){
+      el.title="DeepSeek Harness 管理面板 (:"+PORT+")"+(hasNew?" · 发现新版 "+label:"");
+      if(hasNew)showUpdateText("新", "发现新版 "+label+" (当前 "+cur+")");
+    }
+    if(hasNew&&url){
+      var msg=document.getElementById("fnos-dashboard-update");
+      if(!msg){
+        msg=document.createElement("a");
+        msg.id="fnos-dashboard-update";
+        msg.target="_blank";msg.rel="noopener";
+        msg.style.cssText="display:flex;align-items:center;gap:6px;padding:6px 12px;border-radius:9px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.45);color:#ef4444;font:600 12px/1.2 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;text-decoration:none;white-space:nowrap";
+        var slot=document.querySelector("[data-fnos-dashboard-slot]");
+        if(slot)slot.appendChild(msg);
+      }
+      msg.href=url;
+      msg.textContent="发现新版 "+label+" · 更新日志";
+    }
+  }).catch(function(){});
+}
 function addEntry(){
   if(document.getElementById("fnos-dashboard-entry"))return;
   var slot=document.querySelector("[data-fnos-dashboard-slot]")||document.body;
@@ -47,11 +105,13 @@ function addEntry(){
   var a=document.createElement("a");
   a.id="fnos-dashboard-entry";
   a.href=dashHref();
-  a.title="DeepSeek Harness 管理面板 (:${DASH_PORT})";
+  a.title="DeepSeek Harness 管理面板 (:"+PORT+")";
   a.setAttribute("aria-label","管理面板");
-  a.style.cssText="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:9px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.1);color:inherit;font:600 12px/1.2 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;text-decoration:none;cursor:pointer;white-space:nowrap";
-  a.innerHTML='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>管理面板</span>';
+  a.style.cssText="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:9px;border:1px solid rgba(127,127,127,.28);background:rgba(127,127,127,.1);color:inherit;font:600 12px/1.2 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;text-decoration:none;cursor:pointer;white-space:nowrap";
+  a.innerHTML='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>管理面板</span><span id="fnos-dashboard-badge"></span>';
   slot.appendChild(a);
+  pollVersion();
+  setInterval(pollVersion,300000);
 }
 function injectStyle(){
   if(document.getElementById("fnos-dashboard-style"))return;
@@ -62,12 +122,17 @@ function injectStyle(){
 }
 function boot(){
   injectStyle();
-  var candidates=["header","[class*=topbar]","[class*=TopBar]","[class*=header]","nav"];
+  // 对齐 dsh 顶栏右上角 (headerActions), 避免左上角与退出/账号菜单重叠
+  var candidates=[".wSkVaW_headerActions","[data-slot=\\"conversation.session.header.actions\\"]","header [class*=actions]","header","[class*=topbar]","[class*=TopBar]"];
   var target=null;
   for(var i=0;i<candidates.length;i++){
     try{var el=document.querySelector(candidates[i]);if(el&&el.offsetWidth>0){target=el;break;}}catch(e){}
   }
-  if(target){target.setAttribute("data-fnos-dashboard-slot","");addEntry();return;}
+  if(target){
+    target.setAttribute("data-fnos-dashboard-slot","");
+    addEntry();
+    return;
+  }
   var box=document.createElement("div");
   box.id="fnos-dashboard-float";
   box.setAttribute("data-fnos-dashboard-slot","");

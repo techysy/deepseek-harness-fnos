@@ -58,6 +58,7 @@ const DSH_HOME = (DATA_DIR ? detectSharedHome(DATA_DIR) : null)
 const APP_DIR = process.env.APP_DIR || "/var/apps/dsh";
 const DSH_PORT = process.env.DSH_PORT || "28000";
 const DASH_PORT = process.env.DASH_PORT || "28001";
+const FNOS_HOST = process.env.FNOS_HOST || "";
 const CMD_MAIN = process.env.CMD_MAIN || path.join(APP_DIR, "cmd", "main");
 const MANIFEST = process.env.MANIFEST || path.join(APP_DIR, "manifest");
 const UPDATE_DIR = DSH_HOME ? path.join(DSH_HOME, "update") : null;
@@ -1547,10 +1548,11 @@ document.querySelectorAll("[data-i]").forEach(e=>e.textContent=t(e.dataset.i));
 document.querySelectorAll("[data-ip]").forEach(e=>e.placeholder=t(e.dataset.ip));
 $("langBtn").textContent=LANG==="zh"?"EN":"中"}
 function dshMainUrl(){
-  // 直连 NAS_IP:28001 时用同源 28000; 经 fnOS 统一网关 /app/dsh 访问时保留当前 origin 并回到 /app/dsh/
+  // 经 fnOS 统一网关 /app/dsh 访问时保留当前 origin 并回到 /app/dsh/;
+  // 直连 NAS_IP:28001 时用同源 28000 (若配置了 FNOS_HOST 则用它, 便于与 28000 信任围栏一致)
   if(location.pathname.indexOf("/app/dsh")===0) return location.origin + "/app/dsh/";
   const p=Number(location.port);
-  if(p===28001) return location.protocol + "//" + location.hostname + ":28000/";
+  if(p===28001) return location.protocol + "//" + (FNOS_HOST || location.hostname) + ":28000/";
   return location.origin + "/app/dsh/";
 }
 function renderChangelog(md){
