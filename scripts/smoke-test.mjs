@@ -94,7 +94,7 @@ async function runLiveBootTest(dshRoot, nodeBin) {
 
   const child = spawn(
     nodeBin,
-    [dshBin, 'web', '--patch', path.join(tmp, 'fnos-host-shell.patch.yml'), '--no-open', '--port', String(dshPort), '--trusted-host', 'fnos.net', '5ddd.com', '127.0.0.1'],
+    [dshBin, 'web', '--patch', path.join(tmp, 'fnos-host-shell.patch.yml'), '--no-open', '--port', String(dshPort), '--trusted-host', 'fnos.net', '5ddd.com', '127.0.0.1', '192.168.31.101'],
     { cwd: tmp, env, stdio: ['ignore', 'pipe', 'pipe'] },
   )
   let logs = ''
@@ -164,6 +164,20 @@ async function runLiveBootTest(dshRoot, nodeBin) {
       headers: { Host: `127.0.0.1:${dshPort}`, Origin: `http://evil.example:${dshPort}`, 'Content-Type': 'application/json' },
     })
     assert.equal(rCrossOrigin.status, 403, `cross-origin expected 403, got ${rCrossOrigin.status}`)
+
+    // 局域网非回环 Host (无 token/cookie) 下首页与 fnos-host-shell 路由应直接放行
+    const lanHost = `192.168.31.101:${dshPort}`
+    const rLanIndex = await httpReq({ port: dshPort, reqPath: '/', headers: { Host: lanHost } })
+    assert.equal(rLanIndex.status, 200, `LAN host GET / expected 200 without token, got ${rLanIndex.status}`)
+    assert.ok(rLanIndex.body.includes('__dshHostShell'), 'LAN host GET / missing __dshHostShell')
+    const rLanPost = await httpReq({
+      port: dshPort,
+      reqPath: '/plugins/fnos-host-shell/restart',
+      method: 'POST',
+      body: '{}',
+      headers: { Host: lanHost, Origin: `http://${lanHost}`, 'Content-Type': 'application/json' },
+    })
+    assert.equal(rLanPost.status, 503, `LAN host POST restart expected 503 (admitted, socket unset), got ${rLanPost.status}`)
 
     console.log('OK   live dsh web boot + fnos-host-shell + trust-fence smoke test')
   } finally {

@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## 🚀 0.4.0-rc.1 (2026-12-28)
+
+> 升级上游 `@deepseek-ai/dsh` 至 **0.4.0-rc.1**（0.3.0 系列跨大版本升级），版本号对齐上游；本地网关、绑定、认证兜底与补丁在 0.4 实测兼容。
+
+### 上游更新（0.3.0-rc.5 → 0.4.0-rc.1，完整见上游 Release：[rc.1](https://github.com/deepseek-ai/DeepSeek​-Harness/releases/tag/dsh-v0.4.0-rc.1)）
+
+- **新增功能**：会话全文搜索（标题、正文、思考与工具调用内容）；辅助模型配置（标题、翻译、时间线和自动审查可按任务选择模型）；工作区支持配置多个本地目录
+- **体验优化**：长会话加载/滚动/输入/输出/切换流畅度改善；停止后排队消息可通过主按钮恢复；插件管理双栏导航与固定搜索框；MCP 导入新增 Kimi Code / ZCode / Antigravity 来源；LiveShare 支持 PTC 会话与图片/文件上传
+- **其他变更**：调整上下文压缩与输出上限策略；Cordis 服务键分隔符由 `.` 改为 `:`（点号旧写法仍兼容映射）；PTC 运行时统一 `scoped-repl` 执行模式；DeepSeek 模型默认启用文本和图片输入
+
+### 本地适配与核对（0.4.0-rc.1 实测）
+
+- **`fnos-host-shell`（`cmd/fnos-host-shell.mjs`）**：认证兜底服务注入键改为 `connection:authentication`（冒号标准名），兼容点号别名；`webServer.register` 回调 `(req, res, peer)`、`tapIndex` 与信任围栏在 0.4.0-rc.1 上行为一致
+- **构建与运行时补丁**：`dsh-web-frontend` polyfill、`dsh-host-webserver` 绑定 `0.0.0.0`、`dsh-attachment-local` 持久化边界、`dsh-client-ui-settings` `SettingsDescribeMirror` 均核对通过（0.4 已移除 `PRIVILEGED_METHODS` 回环钉扎，相关旧补丁自动跳过）
+- **CLI 与网关**：`--port` / `--trusted-host` / `--patch` 参数未变；RPC 与 WebSocket `/api/remote.mux` 均基于相对 `document.baseURI` 解析，`/app/dsh` 统一网关垫片与 WebSocket 直通逻辑无需改动
+- **原生依赖**：SQLite 搜索使用 Node 24 内置 `node:sqlite`；`node-addon-require-builtin` 官方预编译 Linux 包仅依赖 `GLIBC_2.14`/`2.17`（≤ manylinux_2_28 目标）
+- **烟雾测试（`scripts/smoke-test.mjs`）**：新增非回环局域网 Host 无 token/cookie 访问首页与插件路由断言；Node 24 下 `npm ci` + 补丁脚本 + live boot 实测通过
+
 ## 🚀 0.3.0-rc.5 (2026-12-26)
 
 > 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.5**，版本号对齐上游；同时合入 12-21 留下的一批本地加固（网关代理流式透传、日志轮转、env.conf 自定义环境变量、插件不兼容提示）与自动化烟雾测试。
