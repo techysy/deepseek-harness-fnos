@@ -1375,6 +1375,16 @@ a{color:inherit;text-decoration:none}
 .changelog pre{background:var(--tertiary);padding:8px 10px;border-radius:8px;overflow-x:auto;margin:8px 0}
 .changelog a{color:var(--accent);text-decoration:underline}
 .changelog hr{border:none;border-top:1px solid var(--border-subtle);margin:16px 0}
+/* 内嵌模式 (?embed=1): 在 dsh 插件 tab 的 iframe 内紧凑展示, 去掉重复标题与多余留白 */
+html[data-embed="1"] .wrap{padding:10px 12px 20px;max-width:100%}
+html[data-embed="1"] .head{display:none}
+html[data-embed="1"] .notice{margin-bottom:10px}
+html[data-embed="1"] .nav{margin-bottom:10px}
+html[data-embed="1"] .panel,html[data-embed="1"] .pcard{border-radius:12px;box-shadow:none}
+html[data-embed="1"] .toolbar{padding:10px 12px}
+html[data-embed="1"] #statusDetail{padding:8px 12px 10px!important}
+html[data-embed="1"] .list{padding:10px;gap:10px}
+html[data-embed="1"] .logs{max-height:320px}
 /* 窄屏适配: 插件卡片单列、标题与徽章/操作分行、长名可换行、提示文字不裁切 */
 @media (max-width:640px){
   .wrap{padding:12px 10px 28px}
@@ -2152,6 +2162,7 @@ let setLoaded=false;
 // setLoaded 后语言切换/刷新全部会一并重渲染 (版本卡已回总览, 随 loadAll 常刷).
 function loadSetAll(){setLoaded=true;loadSet();loadProxy()}
 function loadAll(){loadStatus();loadVersion();loadPlugins();loadLogs();if(setLoaded)loadSetAll();if($("view-changelog").classList.contains("active"))loadChangelog()}
+if(new URLSearchParams(location.search).get("embed")==="1")document.documentElement.dataset.embed="1";
 $("backDshBtn").href=dshMainUrl();
 applyTheme();applyStaticLang();loadAll();
 </script></body></html>`;
@@ -2161,6 +2172,16 @@ const HTML = HTML_TMPL;
 
 // ---- 路由 ----
 const server = http.createServer(async (req, res) => {
+  // 供 dsh 插件 tab 做新版联动检测 (仅只读版本号, 不含任何敏感信息)
+  if (req.method === "GET" && (req.url === "/api/plugin-version" || (req.url || "").startsWith("/api/plugin-version?"))) {
+    let fpk = manifestField("version"), rel = "", url = "";
+    try {
+      const h = await httpGet("https://api.github.com/repos/techysy/DeepSeek​-Harness-fnos/releases?per_page=1", 6000);
+      if (h.ok) { const l = JSON.parse(h.body); if (Array.isArray(l) && l[0] && l[0].tag_name) { rel = l[0].tag_name; url = l[0].html_url || ""; } }
+    } catch {}
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" });
+    return res.end(JSON.stringify({ fpk, release: rel, url, cache: "no-store" }));
+  }
   const host = req.headers.host || "";
   if (!hostAllowed(host)) {
     const body = HTML_403.replace("__HOST__", String(host).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"));
