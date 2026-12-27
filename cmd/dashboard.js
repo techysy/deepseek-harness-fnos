@@ -1299,7 +1299,7 @@ html[data-theme="dark"] .nav button.active .cnt{background:rgba(0,0,0,.12)}
 .sudo-details[open]>summary::before{content:"▾ "}
 .pcard-title{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:700}
 .hint{color:var(--text-3);font-size:11px;font-weight:500}
-.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(400px,1fr));gap:12px;padding:12px 14px}
+.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(400px,100%),1fr));gap:12px;padding:12px 14px}
 .card{position:relative;padding:14px 16px;border-radius:14px;background:var(--surface);border:1px solid var(--border);box-shadow:0 1px 3px rgba(0,0,0,.03);transition:border-color .15s,box-shadow .15s;min-width:0}
 .card:hover{border-color:var(--border-strong);box-shadow:0 3px 10px rgba(0,0,0,.06)}
 /* issue #13: 名称与操作区分两行 —— 名称独占首行可完整显示, 徽章与按钮第二行右对齐,
@@ -1363,6 +1363,29 @@ a{color:inherit;text-decoration:none}
 #toast{position:fixed;bottom:24px;left:50%;transform:translate(-50%,8px);z-index:60;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:9px 14px;font-size:12px;box-shadow:var(--toast-shadow);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;max-width:80vw;white-space:pre-wrap}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #toast.err{border-color:var(--err);color:var(--err)}
+/* 窄屏适配: 插件卡片单列、标题与徽章/操作分行、长名可换行、提示文字不裁切 */
+@media (max-width:640px){
+  .wrap{padding:12px 10px 28px}
+  .head{padding:2px 2px 12px;gap:8px}
+  .title{font-size:15px}
+  .head-right{gap:6px}
+  .nav{width:100%;justify-content:space-between;gap:2px;padding:3px}
+  .nav button{flex:1 1 0;justify-content:center;padding:7px 6px;font-size:12px;gap:4px}
+  .toolbar{padding:10px 12px;gap:8px}
+  .summary{gap:8px 12px}
+  .actions{width:100%;gap:6px}
+  #newpkg{flex:1 1 160px;width:auto;min-width:0}
+  .list{grid-template-columns:minmax(0,1fr);padding:10px;gap:10px}
+  .card{padding:12px}
+  .row1{gap:8px}
+  .row1-top{align-items:flex-start}
+  .name{font-size:13.5px;line-height:1.35;white-space:normal;overflow-wrap:anywhere;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .row1-ops{justify-content:flex-start}
+  .ops{flex-wrap:wrap;flex-shrink:1;min-width:0;row-gap:6px}
+  .meta{flex-wrap:wrap;gap:6px}
+  .mi{flex-wrap:wrap;row-gap:4px}
+  .card .dim,.card [style*="color:var(--err"],.card [style*="color:var(--warn)"]{overflow-wrap:anywhere;word-break:break-word;line-height:1.55}
+}
 </style></head><body data-theme="dark">
 <div class="wrap">
   <header class="head">
