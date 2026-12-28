@@ -4,7 +4,7 @@
 
 > 升级上游 `@deepseek-ai/dsh` 至 **0.4.0-rc.1**（0.3.0 系列跨大版本升级），版本号对齐上游；本地网关、绑定、认证兜底与补丁在 0.4 实测兼容。
 
-### 上游更新（0.3.0-rc.5 → 0.4.0-rc.1，完整见上游 Release：[rc.1](https://github.com/deepseek-ai/DeepSeek​-Harness/releases/tag/dsh-v0.4.0-rc.1)）
+### 上游更新（0.3.0-rc.5 → 0.4.0-rc.1，完整见上游 Release：[rc.1](https://github.com/deepseek-ai/DeepSeek-Harness/releases/tag/dsh-v0.4.0-rc.1)）
 
 - **新增功能**：会话全文搜索（标题、正文、思考与工具调用内容）；辅助模型配置（标题、翻译、时间线和自动审查可按任务选择模型）；工作区支持配置多个本地目录
 - **体验优化**：长会话加载/滚动/输入/输出/切换流畅度改善；停止后排队消息可通过主按钮恢复；插件管理双栏导航与固定搜索框；MCP 导入新增 Kimi Code / ZCode / Antigravity 来源；LiveShare 支持 PTC 会话与图片/文件上传
@@ -22,7 +22,7 @@
 
 > 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.5**，版本号对齐上游；同时合入 12-21 留下的一批本地加固（网关代理流式透传、日志轮转、env.conf 自定义环境变量、插件不兼容提示）与自动化烟雾测试。
 
-### 上游更新（0.3.0-rc.4 → 0.3.0-rc.5，完整见上游 Release：[rc.5](https://github.com/deepseek-ai/DeepSeek​-Harness/releases/tag/dsh-v0.3.0-rc.5)）
+### 上游更新（0.3.0-rc.4 → 0.3.0-rc.5，完整见上游 Release：[rc.5](https://github.com/deepseek-ai/DeepSeek-Harness/releases/tag/dsh-v0.3.0-rc.5)）
 
 - **pwsh 工具参数兼容性**：执行时支持省略 `description` 参数直接运行命令；优化前台命令超时转入后台时的状态显示
 

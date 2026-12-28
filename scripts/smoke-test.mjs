@@ -218,6 +218,24 @@ async function main() {
   assert.equal(hit[3], '0.3.0-rc.4')
   console.log('OK   dashboard.js scoped incompatible plugin regex')
 
+  // 3b. 版本探测回归: URL 不得含零宽空格 (U+200B) 或编码零宽 (%E2%80%8B), 排序函数 verCmp 已定义,
+  // Atom 兜底解析器可解析 GitHub releases.atom, 内嵌左对齐样式覆盖存在
+  const ZW = String.fromCharCode(0x200b)
+  assert.ok(!dashSrc.includes(ZW), 'dashboard.js must not contain U+200B zero-width space (breaks API URLs)')
+  assert.ok(!dashSrc.includes('compareVer('), 'compareVer is undefined; use verCmp')
+  assert.ok(dashSrc.includes('function verCmp(') && dashSrc.includes('parseReleasesAtom('), 'missing verCmp or parseReleasesAtom')
+  const verCmpFn = new Function('return (' + dashSrc.match(/function verCmp\([\s\S]*?\n\}/)[0] + ')')()
+  assert.ok(verCmpFn('0.4.0-rc.1', '0.1.7-rc.2') > 0 && verCmpFn('0.4.0', '0.4.0-rc.1') > 0, 'verCmp semver order wrong')
+  const atomFn = new Function('RELEASES_PAGE', 'return (' + dashSrc.match(/function parseReleasesAtom\([\s\S]*?\n\}/)[0] + ')')('https://github.com/techysy/DeepSeek-Harness-fnos/releases')
+  const parsedAtom = atomFn('<feed><entry><title>v0.4.0-rc.1</title><updated>2026-12-27T17:14:03Z</updated><link rel="alternate" type="text/html" href="https://github.com/techysy/DeepSeek-Harness-fnos/releases/tag/v0.4.0-rc.1"/></entry></feed>')
+  assert.equal(parsedAtom.length, 1)
+  assert.equal(parsedAtom[0].tag_name, 'v0.4.0-rc.1')
+  assert.equal(parsedAtom[0].prerelease, true)
+  const clientSrc = fs.readFileSync(path.join(REPO, 'cmd', 'fnos-dashboard-client.js'), 'utf8')
+  assert.ok(!clientSrc.includes(ZW) && !clientSrc.toUpperCase().includes('%E2%80%8B'), 'client URL must not contain zero-width char')
+  assert.ok(clientSrc.includes('findTabPanel'), 'embed left-align effect missing in client')
+  console.log('OK   version probe URLs, semver sort, Atom fallback & embed left-align checks')
+
   // 4. proxy.py 语法与 _rewrite_html 单元测试
   const pyBin = process.platform === 'win32' ? 'python' : 'python3'
   const pyTest = [

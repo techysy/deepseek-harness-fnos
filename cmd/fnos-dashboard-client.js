@@ -78,6 +78,41 @@ window.__ModuleLoader__.load({
         return function () { alive = false }
       }, [target])
 
+      // 左对齐贴左边缘: dsh 插件页 .tabPanel 默认 max-width=1000px + margin-inline:auto,
+      // 会把内嵌窗口夹在中间留白。挂载期间把外层 tabPanel 拉满并左对齐, 卸载时恢复原样式。
+      React.useEffect(function () {
+        function findTabPanel() {
+          if (!rootEl || !rootEl.parentElement) return null
+          var p = rootEl.parentElement
+          for (var i = 0; i < 4 && p; i++) {
+            if (p.classList && Array.from(p.classList).some(function (c) { return /tabPanel/.test(c) })) return p
+            p = p.parentElement
+          }
+          return null
+        }
+        var panel = findTabPanel()
+        var saved = null
+        if (panel) {
+          saved = { maxWidth: panel.style.maxWidth, margin: panel.style.margin, marginLeft: panel.style.marginLeft, marginRight: panel.style.marginRight, alignSelf: panel.style.alignSelf, width: panel.style.width }
+          panel.style.maxWidth = 'none'
+          panel.style.width = '100%'
+          panel.style.margin = '0'
+          panel.style.marginLeft = '0'
+          panel.style.marginRight = '0'
+          panel.style.alignSelf = 'flex-start'
+        }
+        return function () {
+          if (panel && saved) {
+            panel.style.maxWidth = saved.maxWidth
+            panel.style.margin = saved.margin
+            panel.style.marginLeft = saved.marginLeft
+            panel.style.marginRight = saved.marginRight
+            panel.style.alignSelf = saved.alignSelf
+            panel.style.width = saved.width
+          }
+        }
+      }, [])
+
       return jsx.jsx('div', {
         ref: function (el) { rootEl = el },
         style: { display: 'flex', flexDirection: 'column', gap: 6, height: state[0].vh + 'px', minHeight: 420 },
@@ -93,7 +128,7 @@ window.__ModuleLoader__.load({
                 style: { display: 'flex', alignItems: 'center', gap: 10 },
                 children: [
                   update ? jsx.jsx('a', {
-                    href: 'https://github.com/techysy/DeepSeek%E2%80%8B-Harness-fnos/releases',
+                    href: 'https://github.com/techysy/DeepSeek-Harness-fnos/releases',
                     target: '_blank', rel: 'noopener',
                     style: { color: '#ef4444', fontWeight: 600, textDecoration: 'none' },
                     children: '● 发现新版 ' + update

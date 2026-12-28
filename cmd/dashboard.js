@@ -415,27 +415,85 @@ async function apiVersion() {
 
   // 本项目 Release 探测: 取全量后按语义版本排序, 避免 API 默认按创建时间
   // 把历史 v0.1.7-rc.2 排到 0.4.0-rc.1 前面; /releases/latest 对纯 prerelease 恒 404。
-  let releases = [];
-  const h = await httpGet("https://api.github.com/repos/techysy/DeepSeek​-Harness-fnos/releases?per_page=100", 6000);
-  if (h.ok) { try { const l = JSON.parse(h.body); if (Array.isArray(l)) releases = l; } catch {} }
-  if (!releases.length) {
-    const g = await httpGet("https://gitee.com/api/v5/repos/techysy/DeepSeek​-Harness-fnos/releases?per_page=100", 6000);
-    if (g.ok) { try { const l = JSON.parse(g.body); if (Array.isArray(l)) releases = l; } catch {} }
-  }
-  releases = releases.filter(x => x && x.tag_name)
-    .sort((a, b) => compareVer(b.tag_name, a.tag_name) || String(b.created_at || "").localeCompare(String(a.created_at || "")));
+  // 回退链: GitHub REST API → Gitee API → GitHub releases.atom (网页源, 不受 API 限流影响)。
+  const releases = await fetchProjectReleases();
   out.projectReleases = releases.slice(0, 30).map(x => ({
     tag: x.tag_name,
-    url: x.html_url || ("https://github.com/techysy/DeepSeek​-Harness-fnos/releases/tag/" + x.tag_name),
+    url: x.html_url || ("https://github.com/techysy/DeepSeek-Harness-fnos/releases/tag/" + x.tag_name),
     prerelease: !!x.prerelease,
   }));
   if (releases[0]) out.projectRelease = out.projectReleases[0];
-  // 标准安装静默跳过 (fnOS 判已安装): 5 分钟内有效, 前端读一次即引导热安装
+  return out;
+}
+
+// apiVersion 缓存与并发去重: 页面 loadVersion / 更新日志 / 插件红点轮询都会调它,
+// 不缓存时一次页面打开会并发打 3~4 次 GitHub API, 极易触发未认证限流 (60 次/小时/IP)。
+const VERSION_CACHE_TTL = 5 * 60 * 1000;
+let versionCache = { at: 0, data: null };
+let versionInflight = null;
+async function getApiVersion(force = false) {
+  const now = Date.now();
+  if (!force && versionCache.data && now - versionCache.at < VERSION_CACHE_TTL) {
+    return withApplySkip(Object.assign({}, versionCache.data));
+  }
+  if (!versionInflight) {
+    versionInflight = apiVersion().then(data => {
+      versionCache = { at: Date.now(), data };
+      return data;
+    }).finally(() => { versionInflight = null; });
+  }
+  const data = await versionInflight;
+  return withApplySkip(Object.assign({}, data));
+}
+function withApplySkip(out) {
+  // 标准安装静默跳过 (fnOS 判已安装): 5 分钟内有效, 前端读一次即引导热安装。
+  // 放在缓存之外消费, 避免一次性标记被缓存吞掉或被缓存重复吐出。
   if (applySkipDetected && Date.now() - applySkipDetected < 5 * 60 * 1000) {
     out.applySkipped = true;
-    applySkipDetected = 0; // 一次性: 引导弹一次就好
+    applySkipDetected = 0;
   }
   return out;
+}
+
+const RELEASES_PAGE = "https://github.com/techysy/DeepSeek-Harness-fnos/releases";
+// 解析 GitHub releases.atom (Atom XML): <title>vX</title>, <updated>...</updated>,
+// <link rel="alternate" ... href=".../releases/tag/vX"/>。Atom 按发布时间倒序, 无需 API 配额。
+function parseReleasesAtom(xml) {
+  const out = [];
+  const entries = String(xml || "").match(/<entry>[\s\S]*?<\/entry>/g) || [];
+  for (const e of entries) {
+    const tm = e.match(/<title>([^<]+)<\/title>/);
+    const tag = tm ? tm[1].trim() : "";
+    if (!tag || !/^v?[\d]/.test(tag)) continue;
+    const hm = e.match(/<link[^>]*rel="alternate"[^>]*href="([^"]+)"/) || e.match(/href="([^"]*\/releases\/tag\/[^"]+)"/);
+    const um = e.match(/<updated>([^<]+)<\/updated>/);
+    const cleanTag = tag.replace(/^v/, "");
+    out.push({
+      tag_name: tag.startsWith("v") ? tag : "v" + tag,
+      html_url: hm ? hm[1].replace(/&amp;/g, "&") : (RELEASES_PAGE + "/tag/" + encodeURIComponent(tag)),
+      created_at: um ? um[1].trim() : "",
+      prerelease: /-(alpha|beta|rc|next|dev)/i.test(cleanTag),
+    });
+  }
+  return out;
+}
+function sortReleasesByVer(list) {
+  return (list || []).filter(x => x && x.tag_name)
+    .sort((a, b) => verCmp(b.tag_name, a.tag_name) || String(b.created_at || "").localeCompare(String(a.created_at || "")));
+}
+async function fetchProjectReleases() {
+  let releases = [];
+  const h = await httpGet("https://api.github.com/repos/techysy/DeepSeek-Harness-fnos/releases?per_page=100", 6000);
+  if (h.ok && h.status === 200) { try { const l = JSON.parse(h.body); if (Array.isArray(l)) releases = l; } catch {} }
+  if (!releases.length) {
+    const g = await httpGet("https://gitee.com/api/v5/repos/techysy/DeepSeek-Harness-fnos/releases?per_page=100", 6000);
+    if (g.ok && g.status === 200) { try { const l = JSON.parse(g.body); if (Array.isArray(l)) releases = l; } catch {} }
+  }
+  if (!releases.length) {
+    const a = await httpGet(RELEASES_PAGE + ".atom", 6000);
+    if (a.ok && a.status === 200) releases = parseReleasesAtom(a.body);
+  }
+  return sortReleasesByVer(releases);
 }
 // ---- 插件 (issue #8 P1): 数据源取 bundles ∪ dependencies.
 // 仅过滤 DSH 内置底层运行时底座包 (BASE_BUNDLES); 其他 @deepseek-ai 官方扩展包
@@ -888,26 +946,58 @@ function downloadToFile(url, dest) {
 }
 async function fetchLatestRelease() {
   // GitHub 优先: 0.1.7-rc.1 起 fpk >100MB 超 Gitee 附件上限, Release 附件只在 GitHub;
-  // GitHub 列表降序 per_page=1 即最新。Gitee 兜底: 列表升序, 须取全量按 created_at
-  // 挑最新 (老版本仍有附件)。/releases/latest 对纯 prerelease 仓库在 GitHub 恒 404。
-  const gh = await httpGet("https://api.github.com/repos/techysy/deepseek-harness-fnos/releases?per_page=1", 8000);
+  // GitHub API 失败时依次尝试 Gitee API 与 GitHub releases.atom (网页源, 不受 API 限流影响)。
+  const gh = await httpGet("https://api.github.com/repos/techysy/DeepSeek-Harness-fnos/releases?per_page=100", 8000);
   if (gh.ok && gh.status === 200) {
-    try { const l = JSON.parse(gh.body); if (Array.isArray(l) && l[0] && l[0].tag_name) return l[0]; } catch {}
+    try {
+      const l = JSON.parse(gh.body);
+      if (Array.isArray(l) && l.length) {
+        const sorted = sortReleasesByVer(l);
+        if (sorted[0]) return sorted[0];
+      }
+    } catch {}
   }
-  const g = await httpGet("https://gitee.com/api/v5/repos/techysy/deepseek-harness-fnos/releases?per_page=100", 8000);
+  const g = await httpGet("https://gitee.com/api/v5/repos/techysy/DeepSeek-Harness-fnos/releases?per_page=100", 8000);
   if (g.ok && g.status === 200) {
     try {
       const l = JSON.parse(g.body);
-      if (Array.isArray(l) && l.length) return l.reduce((a, b) => ((a.created_at || "") > (b.created_at || "") ? a : b));
+      if (Array.isArray(l) && l.length) return sortReleasesByVer(l)[0] || null;
     } catch {}
+  }
+  const a = await httpGet(RELEASES_PAGE + ".atom", 8000);
+  if (a.ok && a.status === 200) {
+    const list = sortReleasesByVer(parseReleasesAtom(a.body));
+    if (list.length) return Object.assign({}, list[0], { _assetsFromHtml: true });
   }
   return null;
 }
-function assetFor(release, arch, variant) {
-  const list = (release.assets || []).map(a => ({ name: a.name, url: a.browser_download_url || a.path || "", size: a.size || 0 }));
+// GitHub API 未返回 assets (如 Atom 兜底) 时, 从 releases/expanded_assets/<tag> 网页片段补齐附件直链
+async function fetchReleaseAssetsFromHtml(release) {
+  if (!release || !release.tag_name) return [];
+  const r = await httpGet(RELEASES_PAGE + "/expanded_assets/" + encodeURIComponent(release.tag_name), 8000);
+  if (!r.ok || r.status !== 200) return [];
+  const out = [], seen = new Set();
+  const re = /href="([^"]*\/releases\/download\/[^"]+\.fpk)"/g;
+  let m;
+  while ((m = re.exec(r.body)) !== null) {
+    const href = m[1].replace(/&amp;/g, "&");
+    const full = href.startsWith("http") ? href : ("https://github.com" + href);
+    const name = decodeURIComponent(href.split("/").pop() || "");
+    if (name && !seen.has(name)) { seen.add(name); out.push({ name, url: full, size: 0 }); }
+  }
+  return out;
+}
+async function assetsForRelease(release) {
+  if (!release) return [];
+  const existing = (release.assets || []).map(a => ({ name: a.name, url: a.browser_download_url || a.path || "", size: a.size || 0 }));
+  if (existing.length) return existing;
+  return fetchReleaseAssetsFromHtml(release);
+}
+function assetFor(release, arch, variant, preloadedList) {
+  const list = preloadedList || (release.assets || []).map(a => ({ name: a.name, url: a.browser_download_url || a.path || "", size: a.size || 0 }));
   // Gitee assets: browser_download_url; 无则拼 raw 下载 (attachments 需登录, 用 release 页面下载链接兜底)
   return list.find(a => a.name.includes(arch) && a.name.includes(variant) && a.name.endsWith(".fpk") && !a.name.includes("tar.gz"))
-      || list.find(a => a.name.includes(arch) && a.name.endsWith(".fpk"));
+      || list.find(a => a.name.includes(arch) && a.name.endsWith(".fpk") && !a.name.includes("dashboard") && !a.name.includes("iframe"));
 }
 function updateFiles() {
   const dir = selectedUpdateDir();
@@ -1025,7 +1115,8 @@ async function updateDownload(force = false) {
   if (!rel) return { ok: false, err: "无法获取最新 Release (GitHub/Gitee 均不可达)" };
   const cur = manifestField("version");
   const tag = (rel.tag_name || "").replace(/^v/, "");
-  const asset = assetFor(rel, ARCH, "iframe") || assetFor(rel, ARCH, "");
+  const assetList = await assetsForRelease(rel);
+  const asset = assetFor(rel, ARCH, "iframe", assetList) || assetFor(rel, ARCH, "", assetList);
   if (!asset || !asset.url) return { ok: false, err: "Release 未含 " + ARCH + " 架构 fpk 附件 (0.1.7 起 Gitee 超 100MB 上限停传, 需 GitHub 可达)" };
   if (!force && tag === cur && !rel.prerelease) return { ok: false, err: "当前已是最新版本 " + cur, same: true };
   updateBusy = true; dlState.busy = true; dlState.err = null; dlState.file = asset.name; dlState.received = 0; dlState.total = 0; dlState.speed = 0;
@@ -1449,7 +1540,7 @@ html[data-embed="1"] .logs{max-height:320px}
       <div class="toolbar">
         <div class="summary" id="statSummary"><span class="dim">…</span></div>
         <div class="actions">
-          <button class="btn" onclick="loadAll()"><span class="ic" data-ic="refresh"></span><span data-i="refreshAll"></span></button>
+          <button class="btn" onclick="loadAll(true)"><span class="ic" data-ic="refresh"></span><span data-i="refreshAll"></span></button>
           <button class="btn" onclick="restartDashboard(this)"><span class="ic" data-ic="refresh"></span><span data-i="restartPanel"></span></button>
           <button class="btn primary" onclick="restartDsh(this)"><span class="ic" data-ic="refresh"></span><span data-i="restart"></span></button>
         </div>
@@ -1716,7 +1807,8 @@ async function recheckSudo(btn){
   else if(st.install||st.hot||st.lifecycle) toast(t("sudoPartialTip").replace("{cmds}",[!st.install?t("cmdInstall"):"",!st.hot?t("cmdHot"):"",!st.lifecycle?t("cmdLifecycle"):""].filter(Boolean).join("、")),1);
   else toast(t("sudoNotAuthorized"),1);
 }
-async function loadVersion(){const d=await api("/api/version");if(!d)return;
+async function loadVersion(force){const el0=$("version");if(el0&&force)el0.innerHTML='<span class="dim">'+t("loading")+'</span>';let d=null;try{d=await api(force?"/api/version?force=1":"/api/version")}catch(e){d=null}if(!d){if(el0)el0.innerHTML='<span class="dim">'+t("detectFail")+'</span>';return;}
+try{
 let up="";
 if(d.upstreamDsh){
   const tagDisplay=d.upstreamTag||("v"+d.upstreamDsh);
@@ -1752,7 +1844,7 @@ if(st){
   const dirs=[[st.defaultDir,t("dirDefault")]].concat((st.authorizedDirs||[]).filter(x=>x!==st.defaultDir).map(x=>[x,x]));
   html+='<div class="row" style="margin-top:10px">'+svg(ICONS.folder)+'<select id="updDir" onchange="saveUpdDir(this.value)" style="flex:1;min-width:220px">';
   for(const dv of dirs) html+='<option value="'+esc(dv[0])+'"'+(dv[0]===st.updateDir?" selected":"")+">"+esc(dv[1])+"</option>";
-  html+='</select><button class="btn" onclick="loadVersion()" title="'+t("dirRefresh")+'">'+svg(ICONS.refresh)+"</button></div>";
+  html+='</select><button class="btn" onclick="loadVersion(true)" title="'+t("dirRefresh")+'">'+svg(ICONS.refresh)+"</button></div>";
   if(!st.dirApiAvailable) html+='<div class="hint" style="margin-top:2px">'+t("dirApiNA")+"</div>";
   html+='<div class="pcard-title" style="margin-top:12px"><span>'+t("updateFilesTitle")+"</span></div>";
   if(!files.length) html+='<div class="dim" style="margin-top:6px">'+t("noUpdateFiles")+"</div>";
@@ -1772,6 +1864,8 @@ if(st){
 $("version").innerHTML=html;
 // 恢复轮询: 页面加载时若后端正在下载, 继续显示进度
 if(st&&st.downloading){$("dlBtn")&&($("dlBtn").disabled=true);renderProgress(st);startDlPoll()}
+
+}catch(e){const el=$("version");if(el)el.innerHTML='<span class="dim">'+t("detectFail")+'</span>'}
 }
 // ---- 设置页: 定时强制更新 + sudo 授权 (数据同走 /api/update/state) ----
 async function loadSet(){
@@ -2173,7 +2267,7 @@ let setLoaded=false;
 // 设置页内容 (定时强制更新 + sudo 授权 + 出站代理): 首次切入才拉取;
 // setLoaded 后语言切换/刷新全部会一并重渲染 (版本卡已回总览, 随 loadAll 常刷).
 function loadSetAll(){setLoaded=true;loadSet();loadProxy()}
-function loadAll(){loadStatus();loadVersion();loadPlugins();loadLogs();if(setLoaded)loadSetAll();if($("view-changelog").classList.contains("active"))loadChangelog()}
+function loadAll(force){loadStatus();loadVersion(!!force);loadPlugins();loadLogs();if(setLoaded)loadSetAll();if($("view-changelog").classList.contains("active"))loadChangelog()}
 if(new URLSearchParams(location.search).get("embed")==="1")document.documentElement.dataset.embed="1";
 $("backDshBtn").href=dshMainUrl();
 applyTheme();applyStaticLang();loadAll();
@@ -2188,7 +2282,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && (req.url === "/api/plugin-version" || (req.url || "").startsWith("/api/plugin-version?"))) {
     let fpk = manifestField("version"), rel = "", url = "";
     try {
-      const v = await apiVersion();
+      const v = await getApiVersion(u.pathname === "/api/plugin-version");
       if (v.projectRelease) { rel = v.projectRelease.tag; url = v.projectRelease.url || ""; }
     } catch {}
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" });
@@ -2212,7 +2306,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (!DATA_DIR) return send(500, JSON.stringify({ error: "未找到 dsh 数据区" }));
     if (u.pathname === "/api/status") return send(200, JSON.stringify(await apiStatus()));
-    if (u.pathname === "/api/version") return send(200, JSON.stringify(await apiVersion()));
+    if (u.pathname === "/api/version") return send(200, JSON.stringify(await getApiVersion(u.searchParams.get("force") === "1")));
     if (u.pathname === "/api/plugins") return send(200, JSON.stringify(apiPlugins()));
     if (u.pathname === "/api/changelog" && req.method === "GET") {
       const c = readChangelog();
@@ -2222,11 +2316,11 @@ const server = http.createServer(async (req, res) => {
         c.text = head + parts.slice(0, 3).join("\n");
         c.truncated = parts.length > 3;
       }
-      c.fullUrl = "https://github.com/techysy/DeepSeek​-Harness-fnos/blob/main/CHANGELOG.md";
+      c.fullUrl = "https://github.com/techysy/DeepSeek-Harness-fnos/blob/main/CHANGELOG.md";
       try {
-        const v = await apiVersion();
+        const v = await getApiVersion(u.pathname === "/api/plugin-version");
         if (v.projectRelease && v.projectRelease.tag) {
-          c.fullUrl = "https://github.com/techysy/DeepSeek​-Harness-fnos/blob/main/CHANGELOG.md#" + encodeURIComponent(v.projectRelease.tag.toLowerCase());
+          c.fullUrl = "https://github.com/techysy/DeepSeek-Harness-fnos/blob/main/CHANGELOG.md#" + encodeURIComponent(v.projectRelease.tag.toLowerCase());
         }
       } catch {}
       return send(200, JSON.stringify(c));
@@ -2304,7 +2398,8 @@ const server = http.createServer(async (req, res) => {
       // 共享区 update 目录, 面板「安装更新」即可识别
       const rel = await fetchLatestRelease();
       if (!rel) return send(200, JSON.stringify({ ok: false, err: "无法获取最新 Release (GitHub/Gitee 均不可达)" }));
-      const asset = assetFor(rel, ARCH, "iframe") || assetFor(rel, ARCH, "");
+      const assetList = await assetsForRelease(rel);
+  const asset = assetFor(rel, ARCH, "iframe", assetList) || assetFor(rel, ARCH, "", assetList);
       if (!asset || !asset.url) return send(200, JSON.stringify({ ok: false, err: "Release 未含 " + ARCH + " 架构 fpk 附件" }));
       return send(200, JSON.stringify({ ok: true, url: asset.url, tag: rel.tag_name, size: asset.size || 0 }));
     }
