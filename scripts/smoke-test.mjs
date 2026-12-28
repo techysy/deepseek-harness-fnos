@@ -238,6 +238,7 @@ async function main() {
   assert.ok(!dashSrc.includes('changelogFull:"查看完整更新日志 ↗"') && dashSrc.includes('t("changelogFull")+" "+svg(ICONS.external)'), 'changelog external link must use SVG icon')
   assert.ok(!dashSrc.includes('content:"▸ "') && !dashSrc.includes('content:"▾ "'), 'sudo details summary must use SVG chevron')
   assert.ok(dashSrc.includes('arrowRight:') && dashSrc.includes('function tHtml('), 'arrowRight icon and tHtml helper required')
+  assert.ok(dashSrc.includes('feishuNav:"飞书交流群"') && dashSrc.includes('feishuNav:"Feishu Group"'), 'embed feishu nav label must include Feishu name')
   console.log('OK   version probe URLs, semver sort, Atom fallback & embed left-align checks')
 
   // 4. proxy.py 语法与 _rewrite_html 单元测试
