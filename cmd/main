@@ -434,9 +434,11 @@ PATCHEOF
     for ip in ${LAN_IPS}; do
         TRUSTED_HOST_VALUES="${TRUSTED_HOST_VALUES} ${ip}"
     done
-    # 内置默认 trusted-host: fnos.net / 5ddd.com (飞牛两条 FN Connect 域名后缀, issue #7)
-    # + 本机非回环 IP. 两者都后缀匹配生效, 无需用户手动填。
-    TRUSTED_HOST_VALUES="${TRUSTED_HOST_VALUES} fnos.net 5ddd.com"
+    # 内置默认 trusted-host: fnos.net / 5ddd.com 及其通配子域 *.fnos.net / *.5ddd.com
+    # (飞牛 FN Connect 动态域名形如 office.app.5ddd.com:59554 / xxx.fnos.net, 含多级子域与动态端口)。
+    # 注: 上游 0.4 原生 isTrustedAuthority 只做精确匹配; 下方补丁让 *. 通配条目支持子域后缀匹配,
+    # 同时保留裸域精确条目 fnos.net / 5ddd.com 以兼容裸域访问。无需用户逐个手填动态子域。
+    TRUSTED_HOST_VALUES="${TRUSTED_HOST_VALUES} fnos.net *.fnos.net 5ddd.com *.5ddd.com"
     # 读取用户配置的 FN Connect 域名 (FN ID), 每行一个, 追加.
     # 配置在 ${DSH_HOME}/trusted_hosts.conf, 与 proxy.conf 机制一致; # 开头为注释.
     # 自动清理: 去掉 http(s):// 前缀与结尾 /, 否则非法条目会让整个 trustedHosts 加载失败 → 全 403.
@@ -449,9 +451,60 @@ PATCHEOF
         done < "${DSH_HOME}/trusted_hosts.conf"
     fi
     TRUSTED_HOST_VALUES="$(printf '%s' "${TRUSTED_HOST_VALUES}" | tr ' ' '\n' | awk 'NF && !seen[$0]++' | tr '\n' ' ' | sed 's/^ *//;s/ *$//')"
+    # 通配条目依赖 isTrustedAuthority 补丁 (上游 assertTrustedAuthority 允许 *.host 形式, 但 isTrustedAuthority 需补丁支持通配匹配)
     # 兜底: 若未探测到, 至少信任回环
     [ -z "${TRUSTED_HOST_VALUES}" ] && TRUSTED_HOST_VALUES="127.0.0.1"
     TRUSTED_HOST_ARGS="--trusted-host ${TRUSTED_HOST_VALUES}"
+
+    # 对外公告 URL (--public-url / web-runtime.publicUrl): 与网关代理入口一致。
+    # 上游默认取 webServer.getOrigin() = http://0.0.0.0:28000/ (通配绑定地址),
+    # client-remote-connection 据此判定 deployment.availability = unreachable-host,
+    # 远程登录链接等入口会提示「当前访问地址不可用」。
+    # 取值优先级:
+    #   1) 环境变量 PUBLIC_URL
+    #   2) ${DSH_HOME}/public_url.conf (支持 "PUBLIC_URL=..." 或裸 URL; 例如飞牛 App 代理入口 https://xxx:59554/app/dsh)
+    #   3) 默认本机 LAN IP + DSH_PORT 根路径 http://<LAN_IP>:${DSH_PORT}/ (LAN IP 已在 trusted-host 中, 非回环可达)
+    PUBLIC_URL="${PUBLIC_URL:-}"
+    PUBLIC_URL_EXPLICIT=0
+    if [ -n "${PUBLIC_URL}" ]; then
+        PUBLIC_URL_EXPLICIT=1
+    fi
+    if [ -f "${DSH_HOME}/public_url.conf" ]; then
+        _PU_FILE="$(grep -E '^PUBLIC_URL=' "${DSH_HOME}/public_url.conf" | head -1 | cut -d= -f2- | sed 's/^["'"'"']//; s/["'"'"']$//; s/[[:space:]]//g')"
+        if [ -z "${_PU_FILE}" ]; then
+            _PU_FILE="$(head -1 "${DSH_HOME}/public_url.conf" | sed 's/#.*//; s/[[:space:]]//g')"
+        fi
+        if [ -n "${_PU_FILE}" ]; then
+            PUBLIC_URL="${_PU_FILE}"
+            PUBLIC_URL_EXPLICIT=1
+        fi
+    fi
+    if [ -z "${PUBLIC_URL}" ]; then
+        LOCAL_LAN_IP="${FNOS_HOST:-$(ip -4 addr show 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | grep -v '^127\.' | head -1)}"
+        [ -z "${LOCAL_LAN_IP}" ] && LOCAL_LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+        # 默认直连入口 (无 /app/dsh 前缀): http://<LAN_IP>:${DSH_PORT}/
+        [ -n "${LOCAL_LAN_IP}" ] && PUBLIC_URL="http://${LOCAL_LAN_IP}:${DSH_PORT}/"
+    fi
+    PUBLIC_URL_ARGS=""
+    if [ -n "${PUBLIC_URL}" ]; then
+        PUBLIC_URL="$(printf '%s' "${PUBLIC_URL}" | sed 's/[[:space:]]//g')"
+        if [ -n "${PUBLIC_URL}" ]; then
+            if [ "${PUBLIC_URL_EXPLICIT}" = "1" ]; then
+                # 显式配置的代理入口: 若只给了 scheme://host[:port] (未写任何路径), 自动对齐网关代理前缀 /app/dsh/;
+                # 若已带路径 (含 /app/dsh 或自定义子路径) 则原样保留, 由上游 parsePublicUrl 补尾斜杠。
+                case "${PUBLIC_URL}" in
+                    http://*|https://*)
+                        _pu_rest="${PUBLIC_URL#*://}"
+                        case "${_pu_rest}" in
+                            */*) : ;;  # 已含路径部分, 保留
+                            *) PUBLIC_URL="${PUBLIC_URL%/}/app/dsh/" ;;
+                        esac
+                        ;;
+                esac
+            fi
+            PUBLIC_URL_ARGS="--public-url ${PUBLIC_URL}"
+        fi
+    fi
     # 放宽 dsh 特权 API (/api/settings.* 等) 的回环钉扎:
     # 上游对 PRIVILEGED_METHODS 硬编码只信回环, 局域网直连 API 全 403.
     # 幂等 patch dsh-client-connection, 让特权 API 也用 --trusted-host 列表.
@@ -489,6 +542,22 @@ old3 = 'const trustedHosts = options.authority === "loopback" ? [] : this.truste
 new3 = 'const trustedHosts = this.trustedHosts;'
 if old3 in s and new3 not in s:
     s = s.replace(old3, new3); changed = True
+# 受控通配 trusted-host: 上游 0.4 的 isTrustedAuthority 只精确匹配, 而飞牛 FN Connect
+# 代理域名形如 office.app.5ddd.com:59554 / *.fnos.net 多级子域且端口动态, 无法逐个预填。
+# 让以 *. 开头的 trustedHosts 条目匹配其后缀的子域 (至少一级子域, 不放开未列出的其他域名);
+# 裸域仍由无 * 的精确条目匹配, 信任围栏与 Origin 同源校验保持不变。
+old_wild = '''function isTrustedAuthority(hostUrl, trustedHosts, protocol) {
+	return trustedHosts.some((entry) => {
+		const entryUrl = parseAuthority(entry, protocol);'''
+new_wild = '''function isTrustedAuthority(hostUrl, trustedHosts, protocol) {
+	return trustedHosts.some((entry) => {
+		if (typeof entry === "string" && entry.startsWith("*.")) {
+			const wild = entry.slice(2).toLowerCase();
+			if (!wild.includes("/") && !wild.includes(" ")) return hostUrl.hostname.endsWith("." + wild);
+		}
+		const entryUrl = parseAuthority(entry, protocol);'''
+if old_wild in s and new_wild not in s:
+    s = s.replace(old_wild, new_wild); changed = True
 # 浏览器鉴权放行: dsh web 启动铸一次性 launch token (打印在日志), 浏览器凭
 # GET /?token= 换 30 天 authority 绑定 cookie; 裸开 / 无 cookie 即 401
 # "authentication required; reopen the URL printed by dsh web" — fpk 桌面入口
@@ -536,6 +605,8 @@ const reps = [
    "if (interceptor.options.authority === \"loopback\" && !isTrustedApiRequest(request, this.trustedHosts))"],
   ["const trustedHosts = options.authority === \"loopback\" ? [] : this.trustedHosts;",
    "const trustedHosts = this.trustedHosts;"],
+  ["function isTrustedAuthority(hostUrl, trustedHosts, protocol) {\n\treturn trustedHosts.some((entry) => {\n\t\tconst entryUrl = parseAuthority(entry, protocol);",
+   "function isTrustedAuthority(hostUrl, trustedHosts, protocol) {\n\treturn trustedHosts.some((entry) => {\n\t\tif (typeof entry === \"string\" && entry.startsWith(\"*.\")) {\n\t\t\tconst wild = entry.slice(2).toLowerCase();\n\t\t\tif (!wild.includes(\"/\") && !wild.includes(\" \")) return hostUrl.hostname.endsWith(\".\" + wild);\n\t\t}\n\t\tconst entryUrl = parseAuthority(entry, protocol);"],
   ["isAuthenticated(request) {\n\t\tconst authority = requestAuthority(request.headers);",
    "isAuthenticated(request) {\n\t\treturn true; /* fnos-fpk: browser token auth off, host/origin trust fence is the gate */\n\t\tconst authority = requestAuthority(request.headers);"],
   ["isAuthenticated(request, secure = false) {\n\t\treturn this.authenticate(request, secure)?.version === COOKIE_PAYLOAD_VERSION;",
@@ -735,10 +806,10 @@ else if (s.includes(old)) {
     fi
     rotate_log "${DSH_LOG}"
     DSH_FNOS_DATA_DIR="${DATA_DIR}" FNOS_CONTROL_SOCK="${DATA_DIR}/host-shell.sock" FNOS_HOST="${FNOS_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}" \
-    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "${DSH_BIN}" ${DSH_ARGS:-} web "${HOST_PATCH_ARGS[@]}" --port "${DSH_PORT}" ${TRUSTED_HOST_ARGS} \
+    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "${DSH_BIN}" ${DSH_ARGS:-} web "${HOST_PATCH_ARGS[@]}" --port "${DSH_PORT}" ${TRUSTED_HOST_ARGS} ${PUBLIC_URL_ARGS} \
         >> "${DSH_LOG}" 2>&1 &
     echo $! > "${DSH_PID}"
-    log "dsh web started (pid $(cat "${DSH_PID}")) :0.0.0.0:${DSH_PORT} (patch: host 0.0.0.0) trusted-host:${TRUSTED_HOST_VALUES}"
+    log "dsh web started (pid $(cat "${DSH_PID}")) :0.0.0.0:${DSH_PORT} (patch: host 0.0.0.0) public-url:${PUBLIC_URL} trusted-host:${TRUSTED_HOST_VALUES}"
     sleep 3
     # 落盘带 token 的访问 URL (参考/应急): 启动日志形如
     #   dsh web: http://127.0.0.1:28000/?token=… (LAN: http://192.168.x.x:28000/?token=…)

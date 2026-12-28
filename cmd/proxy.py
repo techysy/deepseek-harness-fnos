@@ -8,8 +8,15 @@
 局域网/Tailscale 可直接访问 NAS_IP:DSH_PORT; 本代理是可选的第二条入口,
 供经 fnOS 官方统一网关 /app/dsh → app.sock → 本代理 → 127.0.0.1:dsh 访问.
 
-重写 Host 头为 127.0.0.1:DSH_PORT, 规避 dsh web 的 browser-trust fence
-(它检查 Host 防 DNS rebinding; 只信任回环地址和 --trusted-host).
+Host / Origin 处理: 优先透传浏览器真实 authority (与 Origin 一致),
+不再无条件改写为 127.0.0.1:DSH_PORT。上游 dsh 0.4 的信任围栏
+(isTrustedApiRequest) 要求 Host 在白名单内且 Origin.host === Host.host;
+中间层 (统一网关 / FN Connect 隧道) 可能把 Host 改写成回环或 localhost,
+若再把 Host 写死回环而 Origin 仍是外部域名, 会被围栏以 403 拒绝。
+这里的策略: 用请求自带 Origin (http/https 且非 "null") 或 X-Forwarded-Host
+还原浏览器真实 authority 作为后端 Host, 同时透传 Origin/Referer,
+并保留 /app/dsh 前缀剥离与 HTML 垫片。非信任域名仍由后端 --trusted-host
+信任围栏把关 (回环请求仍允许), 不放开未知 Host。
 """
 import http.client
 import json
@@ -135,12 +142,52 @@ def _load_extra_shim_prefixes():
 
 # 重写 HTML body: 把绝对资源路径 (/assets, /plugins, /manifest, /favicon) 加上统一网关前缀
 # 否则经 fnOS 统一网关 /app/dsh 访问时, 浏览器按绝对路径请求 /assets/... 丢失前缀 → 404 空白页
-def _rebase_origin(url: str, loopback: str) -> str:
-    """把 Origin/Referer 头里的 scheme://host 部分替换为回环地址 (保留路径).
+def _origin_authority(origin: str) -> str:
+    """提取合法 http(s) Origin 的 authority (host 或 host:port); 非法/null 返回空串."""
+    if not origin or origin.strip().lower() == "null":
+        return ""
+    m = re.match(r"^(https?)://([^/]+)$", origin.strip(), re.I)
+    if not m:
+        return ""
+    authority = m.group(2)
+    # 基本合法性: 不含空白/@/控制字符, 防 CRLF 注入
+    if not authority or any(c.isspace() or ord(c) < 32 for c in authority) or "@" in authority:
+        return ""
+    if ":" in authority:
+        # 允许 IPv6 [..] 或普通 host:port, 校验端口部分为数字 (若有冒号后缀)
+        host_part, _, port_part = authority.rpartition(":")
+        if host_part and (not port_part.isdigit() or not (0 < int(port_part) < 65536)):
+            return ""
+    return authority
 
-    dsh fence 校验 Origin.host === Host.host; Host 已改写为 127.0.0.1:DSH_PORT,
-    Origin 若仍是 https://外部域名 就会 mismatch → 403. 这里统一 rebasing.
+
+def _backend_authority(headers, origin: str = None) -> str:
+    """计算转发给 dsh 后端的 Host authority, 使后端看到与浏览器一致的 Host/Origin.
+
+    优先级:
+      1. Origin 的 authority (浏览器 WebSocket/同源 POST 必带真实 Origin; 不受中间层改写 Host 影响)
+      2. X-Forwarded-Host 首个值 (标准反代链路保留的原始 Host)
+      3. 原始 Host 请求头
+      4. 兜底回环 (仅当上游完全没给 Host 时)
+    信任边界仍由 dsh 的 trustedHosts 检查 Host 把关: 未知域名照样 403,
+    不会因为我们透传 Host 就放行不在白名单内的域名。
     """
+    if origin is None:
+        origin = headers.get("Origin") or headers.get("origin") or ""
+    oa = _origin_authority(origin)
+    if oa:
+        return oa
+    xfh = (headers.get("X-Forwarded-Host") or headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    if xfh and not any(c.isspace() or ord(c) < 32 for c in xfh) and "@" not in xfh:
+        return xfh
+    host = (headers.get("Host") or headers.get("host") or "").strip()
+    if host and not any(c.isspace() or ord(c) < 32 for c in host) and "@" not in host:
+        return host
+    return f"127.0.0.1:{DSH_PORT}"
+
+
+def _rebase_origin(url: str, loopback: str) -> str:
+    """保留兼容: 仅用于显式需要回环对齐的旧调用 (不再由主链路无条件调用)."""
     m = re.match(r"^(https?://[^/]+)(/.*)?$", url, re.I)
     if not m:
         return url
@@ -232,24 +279,23 @@ class Handler(BaseHTTPRequestHandler):
             if (self.headers.get("Upgrade") or "").lower() == "websocket":
                 return self._ws_proxy(path)
             conn = http.client.HTTPConnection(*BACKEND, timeout=30)
-            # 重写 Host 头为回环地址 (规避 dsh browser-trust fence);
-            # Origin/Referer 同步改写 — dsh 的 isTrustedApiRequest 要求 Origin.host
-            # 与 Host 一致, 否则经网关的 POST (带 Origin) 会被 fence 403.
+            # 透传浏览器真实 Host/Origin (由 Origin / X-Forwarded-Host 还原 authority),
+            # 保证 dsh isTrustedApiRequest 的 Origin.host === Host.host 校验成立。
+            # 保留前缀剥离 (/app/dsh/... → /...) 与下方的 HTML 垫片注入。
             body = None
             length = self.headers.get("Content-Length")
             if length and length.isdigit():
                 body = self.rfile.read(int(length))
+            authority = _backend_authority(self.headers)
             headers = {}
-            loopback = f"http://127.0.0.1:{DSH_PORT}"
             for k, v in self.headers.items():
                 kl = k.lower()
                 if kl in ("host", "connection", "keep-alive", "proxy-connection", "accept-encoding"):
                     continue
-                if kl in ("origin", "referer"):
-                    headers[k] = _rebase_origin(v, loopback)
-                else:
-                    headers[k] = v
-            headers["Host"] = f"127.0.0.1:{DSH_PORT}"
+                headers[k] = v
+            headers["Host"] = authority
+            # 透传网关前缀, 便于上游/插件识别挂载点
+            headers.setdefault("X-Forwarded-Prefix", GATEWAY_PREFIX)
             # 本机回环请求强制不压缩，防止 dsh 开启 gzip 后 _rewrite_html 解码失败漏注垫片
             headers["Accept-Encoding"] = "identity"
             conn.request(self.command, path, body=body, headers=headers)
@@ -267,8 +313,12 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if kl in ("transfer-encoding", "connection", "keep-alive"):
                     continue
-                if kl == "location" and v == "/":
-                    self.send_header(k, GATEWAY_PREFIX + "/")
+                if kl == "location":
+                    if v == "/":
+                        v = GATEWAY_PREFIX + "/"
+                    elif v.startswith("/") and not v.startswith(GATEWAY_PREFIX + "/"):
+                        v = GATEWAY_PREFIX + v
+                    self.send_header(k, v)
                     continue
                 self.send_header(k, v)
             if no_body:
@@ -319,21 +369,21 @@ class Handler(BaseHTTPRequestHandler):
     def _ws_proxy(self, path):
         """WebSocket 升级请求: 原始 socket 直通后端, 不经 http.client.
 
-        手工组转发请求 (剥网关前缀, Host 改写回环, Connection/Upgrade 原样保留),
+        手工组转发请求 (剥网关前缀, Host 与 Origin 同源透传, Connection/Upgrade 原样保留),
         透传后端 101 响应后进入双向字节流中继; 非 101 (如 404) 原样转发给客户端.
         """
         backend = None
+        code = 502
         try:
             backend = socket.create_connection(BACKEND, timeout=30)
             lines = [f"{self.command} {path} HTTP/1.1"]
-            loopback = f"http://127.0.0.1:{DSH_PORT}"
+            authority = _backend_authority(self.headers)
             for k, v in self.headers.items():
                 if k.lower() in ("host", "connection", "upgrade", "content-length"):
                     continue
-                if k.lower() in ("origin", "referer"):
-                    v = _rebase_origin(v, loopback)
                 lines.append(f"{k}: {v}")
-            lines.append(f"Host: 127.0.0.1:{DSH_PORT}")
+            lines.append(f"Host: {authority}")
+            lines.append(f"X-Forwarded-Prefix: {GATEWAY_PREFIX}")
             lines.append("Connection: Upgrade")
             lines.append(f"Upgrade: {self.headers.get('Upgrade')}")
             backend.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin1"))

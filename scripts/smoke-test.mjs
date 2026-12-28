@@ -230,9 +230,41 @@ async function main() {
     'out = proxy._rewrite_html(html).decode("utf-8")',
     'for needle in ["crypto.randomUUID", "/plugins/", "/archived-sessions", "/api/suggest-prompt", "/custom-plug", "instanceof Request"]:',
     '    assert needle in out, f"missing {needle} in rewritten HTML"',
+    '',
+    '# Host/Origin 透传回归测试: 不再无条件改写为回环, 且优先用 Origin authority 对齐 Host/Origin',
+    'class H(dict):',
+    '    def get(self, k, d=None):',
+    '        return next((v for kk, v in self.items() if kk.lower() == k.lower()), d)',
+    'cases = [',
+    '    (H({"Host": "127.0.0.1:28000", "Origin": "https://office.app.5ddd.com:59554"}), "office.app.5ddd.com:59554"),',
+    '    (H({"Host": "localhost", "Origin": "https://a.b.techysy.fnos.net"}), "a.b.techysy.fnos.net"),',
+    '    (H({"Host": "192.168.31.101:28000"}), "192.168.31.101:28000"),',
+    '    (H({"Host": "localhost:28000", "X-Forwarded-Host": "nas.example.com:59554, 10.0.0.1"}), "nas.example.com:59554"),',
+    '    (H({"Host": "127.0.0.1:28000", "Origin": "null"}), "127.0.0.1:28000"),',
+    '    (H({"Host": "127.0.0.1:28000", "Origin": "https://bad.com\\r\\nX-Evil: 1"}), "127.0.0.1:28000"),',
+    ']',
+    'for h, want in cases:',
+    '    got = proxy._backend_authority(h)',
+    '    assert got == want, f"backend authority {got} != {want}"',
+    'proxy_src = open("cmd/proxy.py", encoding="utf-8").read()',
+    'assert \'headers["Host"] = f"127.0.0.1:{DSH_PORT}"\' not in proxy_src, "HTTP branch must not force loopback Host"',
+    'assert \'lines.append(f"Host: 127.0.0.1:{DSH_PORT}")\' not in proxy_src, "WS branch must not force loopback Host"',
     'print("proxy unit OK")',
   ].join('\n')
-  runCheck('proxy.py _rewrite_html unit test', pyBin, ['-c', pyTest])
+  runCheck('proxy.py _rewrite_html + Host/Origin passthrough unit test', pyBin, ['-c', pyTest])
+
+  // 4b. cmd/main FN Connect 通配信任与 --public-url 静态检查
+  const mainSrc = fs.readFileSync(path.join(REPO, 'cmd', 'main'), 'utf8')
+  assert.ok(mainSrc.includes('*.fnos.net') && mainSrc.includes('*.5ddd.com'), 'main must include wildcard FN Connect trusted-host entries')
+  assert.ok(mainSrc.includes('entry.startsWith("*.")'), 'main must patch isTrustedAuthority for wildcard entries')
+  assert.ok(mainSrc.includes('public_url.conf') && mainSrc.includes('PUBLIC_URL_ARGS='), 'main must wire public-url configuration')
+  const bashSyntax = spawnSync('bash', ['-n', 'cmd/main'], { cwd: REPO, encoding: 'utf8' })
+  if (!bashSyntax.error) {
+    assert.equal(bashSyntax.status, 0, `bash -n cmd/main failed: ${bashSyntax.stderr}`)
+    console.log('OK   bash -n cmd/main')
+  } else {
+    console.log('SKIP bash -n cmd/main (bash not found on this machine)')
+  }
 
   // 5. 可选：真实启动 dsh web 冒烟测试
   if (args.dshRoot) {
