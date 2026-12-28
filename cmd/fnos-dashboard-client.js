@@ -99,6 +99,17 @@ window.__ModuleLoader__.load({
                     children: '● 发现新版 ' + update
                   }) : null,
                   jsx.jsx('a', {
+                    href: FEISHU_URL,
+                    target: '_blank', rel: 'noopener',
+                    title: 'DeepSeek Harness 交流群',
+                    'aria-label': 'DeepSeek Harness 交流群',
+                    style: { display: 'inline-flex', alignItems: 'center', gap: 4, color: 'inherit', textDecoration: 'none', whiteSpace: 'nowrap' },
+                    children: [
+                      jsx.jsx('span', { key: 'ic', dangerouslySetInnerHTML: { __html: FEISHU_ICON } }),
+                      jsx.jsx('span', { key: 'tx', children: '交流群' })
+                    ]
+                  }),
+                  jsx.jsx('a', {
                     href: 'javascript:void(0)',
                     onClick: function (e) {
                       e.preventDefault()
@@ -123,6 +134,8 @@ window.__ModuleLoader__.load({
       })
     }
 
+    var FEISHU_URL = 'https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=608l754d-2b69-44be-ad73-81b2cf005da1&qr_code=true'
+    var FEISHU_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5c2 0 4-1.03 5.5-2.8C18 7 20.71 8.41 22 9c-2.75 1.5-1.75 5.81-5.5 9c-2.31 1.96-4.75 2.51-7 2.5c-3.24-.01-6.07-1.62-7.5-2.8V8.5"/><path d="M2 8.5c1.38 2 4.05 4.8 7 6.8c2.95 2 6.25 3 8.5 1.7"/><path d="M16.8 8.5c-.38-1.15-1.37-3.53-3-5h-8C7.61 5.34 11.5 8 13.5 12"/></svg>'
     var NS = 'fnosDashboard'
     var inject = ['slots', 'locale']
     var rootEl = null
@@ -148,6 +161,23 @@ window.__ModuleLoader__.load({
           locale: NS,
           order: 20
         }, DashboardTab)
+        // 飞书交流群入口固定在插件页 tab 栏最右侧 (图标 + 文字)
+        ctx.slots.inject('plugins.tab', function () {
+          return ctx.slots.register({
+            name: 'plugins.tab',
+            id: 'fnos-dashboard-feishu',
+            label: FEISHU_ICON + ' 交流群',
+            locale: NS,
+            order: 900
+          }, function (props) {
+            var onDismiss = props && props.onDismiss
+            React.useEffect(function () {
+              if (onDismiss) onDismiss()
+              window.open(FEISHU_URL, '_blank', 'noopener')
+            }, [onDismiss])
+            return null
+          })
+        })
       })
     }
 
