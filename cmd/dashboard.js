@@ -2282,7 +2282,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && (req.url === "/api/plugin-version" || (req.url || "").startsWith("/api/plugin-version?"))) {
     let fpk = manifestField("version"), rel = "", url = "";
     try {
-      const v = await getApiVersion(u.pathname === "/api/plugin-version");
+      const v = await getApiVersion();
       if (v.projectRelease) { rel = v.projectRelease.tag; url = v.projectRelease.url || ""; }
     } catch {}
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" });
@@ -2318,7 +2318,7 @@ const server = http.createServer(async (req, res) => {
       }
       c.fullUrl = "https://github.com/techysy/DeepSeek-Harness-fnos/blob/main/CHANGELOG.md";
       try {
-        const v = await getApiVersion(u.pathname === "/api/plugin-version");
+        const v = await getApiVersion();
         if (v.projectRelease && v.projectRelease.tag) {
           c.fullUrl = "https://github.com/techysy/DeepSeek-Harness-fnos/blob/main/CHANGELOG.md#" + encodeURIComponent(v.projectRelease.tag.toLowerCase());
         }
