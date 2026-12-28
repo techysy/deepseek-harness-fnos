@@ -91,6 +91,9 @@ INDEX="node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html"
 [ -f "${INDEX}" ] && python3 "${SRC_DIR}/scripts/inject_crypto_polyfill.py" "${INDEX}"
 python3 "${SRC_DIR}/cmd/patch_settings_memory.py" "node_modules/@deepseek-ai" || true
 
+# ---- 3.5 随包附带完整 CHANGELOG.md (管理面板「更新日志」页展示) ----
+cp "${SRC_DIR}/CHANGELOG.md" ./CHANGELOG.md
+
 # ---- 4. 移除 .bin symlink (fnpack 不支持 symlink) + 权限修复 ----
 echo "==> 移除 .bin symlink + 修复权限..."
 find node_modules/.bin -type l 2>/dev/null | while read f; do unlink "${f}" 2>/dev/null; done || true

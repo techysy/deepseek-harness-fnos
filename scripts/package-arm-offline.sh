@@ -113,6 +113,9 @@ build_variant "url" "url" ""
 # 再打 iframe 版
 build_variant "iframe" "iframe" "-iframe"
 
+# 随包附带完整 CHANGELOG.md (管理面板「更新日志」页展示)
+cp "${SRC_DIR}/CHANGELOG.md" ./CHANGELOG.md
+
 # 还原原始 config
 cp "${WORKSPACE_BAK:-/tmp/dsh-ui-config.bak}" app/ui/config
 
