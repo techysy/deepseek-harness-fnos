@@ -234,6 +234,10 @@ async function main() {
   const clientSrc = fs.readFileSync(path.join(REPO, 'cmd', 'fnos-dashboard-client.js'), 'utf8')
   assert.ok(!clientSrc.includes(ZW) && !clientSrc.toUpperCase().includes('%E2%80%8B'), 'client URL must not contain zero-width char')
   assert.ok(clientSrc.includes('findTabPanel'), 'embed left-align effect missing in client')
+  assert.ok(!clientSrc.includes('独立窗口 ↗') && clientSrc.includes("jsx.jsx('span', { children: '独立窗口' }") && clientSrc.includes("viewBox: '0 0 24 24'"), 'standalone link must use SVG icon, not arrow character')
+  assert.ok(!dashSrc.includes('changelogFull:"查看完整更新日志 ↗"') && dashSrc.includes('t("changelogFull")+" "+svg(ICONS.external)'), 'changelog external link must use SVG icon')
+  assert.ok(!dashSrc.includes('content:"▸ "') && !dashSrc.includes('content:"▾ "'), 'sudo details summary must use SVG chevron')
+  assert.ok(dashSrc.includes('arrowRight:') && dashSrc.includes('function tHtml('), 'arrowRight icon and tHtml helper required')
   console.log('OK   version probe URLs, semver sort, Atom fallback & embed left-align checks')
 
   // 4. proxy.py 语法与 _rewrite_html 单元测试

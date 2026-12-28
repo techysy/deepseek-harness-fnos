@@ -65,7 +65,7 @@ a.btn{display:inline-block;margin-top:14px;padding:8px 16px;border-radius:9px;ba
 <h1>DeepSeek Harness 管理面板</h1>
 <p>管理面板运行在独立的 <code>:${DASH_PORT}</code> 端口。</p>
 <p>目标地址: <code>${safeTarget}</code><br>当前 Host: <code>${escapeHtml(host)}</code></p>
-<a class="btn" href="${safeTarget}">打开管理面板 →</a>
+<a class="btn" href="${safeTarget}" style="display:inline-flex;align-items:center;gap:6px">打开管理面板<svg class="ic-svg" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:-2px;margin:0"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg></a>
 </div></body></html>`
 }
 
