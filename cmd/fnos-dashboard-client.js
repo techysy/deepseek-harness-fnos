@@ -99,17 +99,6 @@ window.__ModuleLoader__.load({
                     children: '● 发现新版 ' + update
                   }) : null,
                   jsx.jsx('a', {
-                    href: FEISHU_URL,
-                    target: '_blank', rel: 'noopener',
-                    title: 'DeepSeek Harness 交流群',
-                    'aria-label': 'DeepSeek Harness 交流群',
-                    style: { display: 'inline-flex', alignItems: 'center', gap: 4, color: 'inherit', textDecoration: 'none', whiteSpace: 'nowrap' },
-                    children: [
-                      jsx.jsx('span', { key: 'ic', dangerouslySetInnerHTML: { __html: FEISHU_ICON } }),
-                      jsx.jsx('span', { key: 'tx', children: '交流群' })
-                    ]
-                  }),
-                  jsx.jsx('a', {
                     href: 'javascript:void(0)',
                     onClick: function (e) {
                       e.preventDefault()
@@ -149,6 +138,41 @@ window.__ModuleLoader__.load({
         })
       })
       var t = ctx.locale.bind(NS)
+      ctx.effect(function () {
+        var st = document.createElement('style')
+        st.id = 'fnos-dashboard-tabbar-style'
+        st.textContent = '[data-plugin-header-part="tabs"]{position:relative;display:flex;align-items:center}'
+          + '[data-plugin-bar] [data-fnos-feishu]{position:absolute;right:8px;top:50%;transform:translateY(-50%);z-index:5;display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:8px;font-size:12px;line-height:1;text-decoration:none;color:inherit;opacity:.85}'
+          + '[data-plugin-bar] [data-fnos-feishu]:hover{opacity:1;background:rgba(127,127,127,.12)}'
+          + '@media(max-width:640px){[data-plugin-bar] [data-fnos-feishu]{display:none}}'
+        document.head.appendChild(st)
+        return function () { st.remove() }
+      })
+      // 把飞书交流群链接挂到插件页 tab 切换按钮同一排的最右侧
+      ctx.effect(function () {
+        var timer = null
+        function mount() {
+          var bar = document.querySelector('[data-plugin-bar]') || document.querySelector('[data-plugin-header-part="tabs"]')
+          if (!bar) return false
+          if (document.getElementById('fnos-dashboard-feishu-link')) return true
+          var a = document.createElement('a')
+          a.id = 'fnos-dashboard-feishu-link'
+          a.setAttribute('data-fnos-feishu', '')
+          a.href = FEISHU_URL
+          a.target = '_blank'
+          a.rel = 'noopener'
+          a.title = 'DeepSeek Harness 交流群'
+          a.innerHTML = FEISHU_ICON + '<span>交流群</span>'
+          bar.appendChild(a)
+          return true
+        }
+        if (!mount()) timer = setInterval(function () { if (mount()) { clearInterval(timer); timer = null } }, 500)
+        return function () {
+          if (timer) clearInterval(timer)
+          var el = document.getElementById('fnos-dashboard-feishu-link')
+          if (el) el.remove()
+        }
+      })
       ctx.slots.inject('plugins.tab', function () {
         return ctx.slots.register({
           name: 'plugins.tab',
@@ -161,23 +185,14 @@ window.__ModuleLoader__.load({
           locale: NS,
           order: 20
         }, DashboardTab)
-        // 飞书交流群入口固定在插件页 tab 栏最右侧 (图标 + 文字)
-        ctx.slots.inject('plugins.tab', function () {
-          return ctx.slots.register({
-            name: 'plugins.tab',
-            id: 'fnos-dashboard-feishu',
-            label: FEISHU_ICON + ' 交流群',
-            locale: NS,
-            order: 900
-          }, function (props) {
-            var onDismiss = props && props.onDismiss
-            React.useEffect(function () {
-              if (onDismiss) onDismiss()
-              window.open(FEISHU_URL, '_blank', 'noopener')
-            }, [onDismiss])
-            return null
-          })
-        })
+        // 飞书交流群入口: 与 tab 切换按钮同排最右侧
+        ctx.slots.register({
+          name: 'plugins.tab',
+          id: 'fnos-dashboard-feishu',
+          label: '',
+          locale: NS,
+          order: 900
+        }, function () { return null })
       })
     }
 
