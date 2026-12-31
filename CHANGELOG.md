@@ -1,5 +1,27 @@
 # CHANGELOG
 
+## 🚀 0.4.0-rc.2 (2026-12-31)
+
+> 升级上游 `@deepseek-ai/dsh` 至 **0.4.0-rc.2**，版本号对齐上游；同时正式合入自 v0.4.0-rc.1 以来在 main 上的全部改动（插件页内嵌「管理面板」、代理 Host/Origin 透传与信任域补丁、面板更新探测与更新日志、飞书交流群入口等）。
+
+### 上游更新（0.4.0-rc.1 → 0.4.0-rc.2，[上游 Release](https://github.com/deepseek-ai/DeepSeek-Harness/releases/tag/dsh-v0.4.0-rc.2)）
+
+- **权限修复**：`write`、`apply_patch` 等工具新建文件的默认权限由 `0600` 改为 `0644`，避免其他用户/进程无法读取
+- **界面修复**：修复已结束或手动停止的轮次在特定结果下不显示「分叉」按钮的问题
+
+### 本地适配与核对（0.4.0-rc.2 实测）
+
+- **补丁锚点核对**：`dsh-host-webserver` `isWildcardAddress`（0.0.0.0 绑定）、`dsh-attachment-local` `ensureDurableDirectory`、`dsh-client-connection` `isTrustedAuthority` 通配符子域匹配、`SettingsDescribeMirror` 非回环原生支持在 rc.2 全部命中或原生兼容；`crypto.randomUUID` polyfill 注入正常
+- **依赖与引擎**：顶层依赖包数量与 rc.1 一致（740 个包路径，0 新增 / 0 移除）；`engines.node` 要求仍为 `^24.22.3 || >=26.13.1`
+- **本地实测**：Node v24.24.0 下 `npm ci` + polyfill/通配补丁 + `verify-inline-js.js` + `smoke-test.mjs --dsh-root`（含真实启动 dsh web、Host/Origin 信任围栏与 fnos-host-shell 路由断言）全部通过
+
+### 管理面板与入口插件（自 v0.4.0-rc.1 合入）
+
+- **官方 `plugins.tab`「管理面板」入口（`cmd/fnos-dashboard-plugin.mjs` + `cmd/fnos-dashboard-client.js`）**：在 dsh 内置插件页注册独立「管理面板」tab，内嵌 28001 面板；适配网关入口（回环/非 LAN IP 一律回退 `FNOS_HOST` 避免客户端解析 `127.0.0.1`），自动取消插件页 `tabPanel` 居中限宽实现左对齐满宽，iframe 高度随窗口自适应；发现本项目新版 Release 时 tab 标签显示红点并在页内提示；「独立窗口」等箭头统一使用 SVG 图标
+- **内嵌模式紧凑适配（`cmd/dashboard.js` `?embed=1`）**：隐藏重复标题、收紧间距，导航 tab 行右侧显示「飞书交流群」入口（图标 + 完整文字，中英双语）；新增只读接口 `/api/plugin-version` 与 `/api/changelog`（带缓存）
+- **代理 WebSocket Host/Origin 透传与动态信任域（`cmd/proxy.py` / `cmd/main`）**：代理透传真实 `Host`/`Origin`（优先 Origin → X-Forwarded-Host → Host），`--trusted-host` 支持 `*.fnos.net` / `*.5ddd.com` 通配条目匹配多级动态子域并传 `--public-url`，修复代理域名下 WebSocket 被 `isTrustedApiRequest` 拒绝导致工作区/模型列表卡在「正在加载」的问题
+- **面板 Release 探测与更新日志修复（`cmd/dashboard.js`）**：请求 URL 去除零宽空格（U+200B），本项目 Release 支持 GitHub REST → Gitee API → releases.atom 三级回退（Atom 场景从 `expanded_assets` 解析 `.fpk` 直链），`/api/version`、`/api/plugin-version`、`/api/changelog` 统一走 5 分钟缓存与并发去重；版本号改用语义排序修复旧版误报新版的 bug；更新日志默认展示最近 3 个版本并附「查看完整更新日志」链接，随包附带完整 `CHANGELOG.md`（x86/ARM 打包脚本均复制），面板头部右上角新增飞书交流群图标入口
+
 ## 🚀 0.4.0-rc.1 (2026-12-28)
 
 > 升级上游 `@deepseek-ai/dsh` 至 **0.4.0-rc.1**（0.3.0 系列跨大版本升级），版本号对齐上游；本地网关、绑定、认证兜底与补丁在 0.4 实测兼容。

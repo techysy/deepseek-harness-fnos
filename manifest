@@ -1,8 +1,8 @@
 appname               = dsh
-version               = 0.4.0-rc.1
+version               = 0.4.0-rc.2
 display_name          = DeepSeek Harness
-desc                  = DeepSeek Harness 自托管版 — 基于 @deepseek-ai/dsh v0.4.0-rc.1，离线打包，局域网直连 NAS_IP:28000，管理面板 :28001
-changelog             = v0.4.0-rc.1: 升级上游 @deepseek-ai/dsh 0.4.0-rc.1 (会话全文搜索、辅助模型配置、多目录工作区及长会话流畅度优化)，本地适配与网关补丁已实测兼容
+desc                  = DeepSeek Harness 自托管版 — 基于 @deepseek-ai/dsh v0.4.0-rc.2，离线打包，局域网直连 NAS_IP:28000，管理面板 :28001
+changelog             = v0.4.0-rc.2: 升级上游 @deepseek-ai/dsh 0.4.0-rc.2，新增插件页「管理面板」内嵌入口与飞书交流群入口，修复代理域名 WebSocket 信任与面板更新探测
 platform              = x86
 source                = thirdparty
 maintainer            = deepseek-ai
