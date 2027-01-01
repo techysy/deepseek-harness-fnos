@@ -383,16 +383,21 @@ async function apiVersion() {
   const st = await apiStatus();
   const out = { fpk: st.fpkVersion, dshInstalled: st.dshPkgVersion, upstreamDsh: null, upstreamTag: null, upstreamUrl: null, projectRelease: null };
 
-  // 上游 dsh 版本探测: 优先查询 GitHub deepseek-ai/deepseek-harness Releases 的 tag
-  const ghUpstream = await httpGet("https://api.github.com/repos/deepseek-ai/deepseek-harness/releases?per_page=1", 6000);
+  // 上游 dsh 版本探测: 优先查询 GitHub deepseek-ai/deepseek-harness Releases 的 tag。
+  // 过滤掉 alpha/beta 预发布 tag, 只认 rc / 正式版 (项目只跟进 rc 及以上, alpha 不发版);
+  // releases[0] 是 alpha 时向后继续找最近的非 alpha 条目, 全是 alpha 才留空走 npm 兜底。
+  const ghUpstream = await httpGet("https://api.github.com/repos/deepseek-ai/deepseek-harness/releases?per_page=30", 6000);
   if (ghUpstream.ok && ghUpstream.status === 200) {
     try {
       const list = JSON.parse(ghUpstream.body);
-      if (Array.isArray(list) && list.length > 0 && list[0].tag_name) {
-        const rawTag = list[0].tag_name;
-        out.upstreamTag = rawTag;
-        out.upstreamDsh = rawTag.replace(/^(dsh-)?v?/, "");
-        out.upstreamUrl = list[0].html_url || ("https://github.com/deepseek-ai/deepseek-harness/releases/tag/" + rawTag);
+      if (Array.isArray(list)) {
+        const stable = list.find((r) => r && r.tag_name && !/-alpha|-alpha\.|-beta|-beta\./i.test(r.tag_name));
+        if (stable) {
+          const rawTag = stable.tag_name;
+          out.upstreamTag = rawTag;
+          out.upstreamDsh = rawTag.replace(/^(dsh-)?v?/, "");
+          out.upstreamUrl = stable.html_url || ("https://github.com/deepseek-ai/deepseek-harness/releases/tag/" + rawTag);
+        }
       }
     } catch {}
   }
@@ -1814,9 +1819,11 @@ if(d.upstreamDsh){
   const tagDisplay=d.upstreamTag||("v"+d.upstreamDsh);
   const tagLink=d.upstreamUrl?('<a href="'+d.upstreamUrl+'" target="_blank" rel="noopener" style="text-decoration:underline">'+esc(tagDisplay)+"</a>"):esc(tagDisplay);
   // 已是最新判定兼容本地构建段 (docs/packaging-fpk.md §1): fpk 版本 = 上游版本 + 纯数字构建段
-  // (如 0.2.0-rc.2.1), 等于上游号或以其为前缀加 "." 即视为最新; 上游真出新版时正常提示
+  // (如 0.2.0-rc.2.1), 等于上游号或以其为前缀加 "." 即视为最新; 上游真出新版时正常提示。
+  // 上游 alpha 预发布 (如 0.4.1-alpha.1) 不参与提示: 探测端已过滤, 此处再兜底一次
   const inst=d.dshInstalled||"";
-  const isLatest=inst===d.upstreamDsh||(d.upstreamDsh&&inst.startsWith(d.upstreamDsh+"."));
+  const upIsAlpha=/-alpha\b|-alpha\./i.test(d.upstreamDsh||"");
+  const isLatest=!upIsAlpha&&(inst===d.upstreamDsh||(d.upstreamDsh&&inst.startsWith(d.upstreamDsh+".")));
   if(isLatest) up=pill(t("isLatest"),"ok")+" "+tagLink;
   else up=pill(t("hasNew"),"warnp")+" "+tagLink;
 } else up='<span class="dim">'+t("detectFail")+"</span>";
